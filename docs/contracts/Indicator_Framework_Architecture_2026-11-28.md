@@ -4,7 +4,9 @@
 **Status:** Broader architecture proposal. The first volume-indicator increment
 was selected on November 29; see the
 [accepted definitions and implementation](Volume_Indicators_2026-11-29.md).
-Storage expansion, new providers, backtesting and trading remain later work.
+The initial [shared-history store and relative-volume baseline](Historical_Volume_Reference_2026-11-29.md)
+were subsequently implemented on November 29. General storage expansion, new
+providers, backtesting and trading remain later work.
 
 This proposal records the user's requirements and subsequent clarification about
 short-term studies using MasterBot observations. Recommendations below remain

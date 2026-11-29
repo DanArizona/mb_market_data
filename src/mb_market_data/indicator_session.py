@@ -9,21 +9,20 @@ from __future__ import annotations
 from datetime import date, datetime
 import json
 from pathlib import Path
+from typing import Callable, TYPE_CHECKING
 from zoneinfo import ZoneInfo
+
+if TYPE_CHECKING:
+    from .history_stats import PreparedBaseline
 
 
 ET = ZoneInfo("America/New_York")
 
 
-def load_indicator_session_bounds(
+def _matched_plan(
     database: str | Path, session_date: date,
-) -> tuple[datetime, datetime] | None:
-    """Return matched plan open/close, or None without altering any evidence.
-
-    Daily journals live in output/quote_observation_journal.../DATE.sqlite3;
-    their controller plan lives in output/daily_session/DATE/plan.json. Only
-    the exact dated journal named by that plan may use its session boundaries.
-    """
+) -> dict | None:
+    """Read only the daily plan naming this exact dated journal."""
     journal = Path(database).expanduser().resolve()
     plan_path = journal.parent.parent / "daily_session" / str(session_date) / "plan.json"
     try:
@@ -38,6 +37,24 @@ def load_indicator_session_bounds(
             return None
         if Path(saved_journal).expanduser().resolve() != journal:
             return None
+        return plan
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return None
+
+
+def load_indicator_session_bounds(
+    database: str | Path, session_date: date,
+) -> tuple[datetime, datetime] | None:
+    """Return matched plan open/close, or None without altering any evidence.
+
+    Daily journals live in output/quote_observation_journal.../DATE.sqlite3;
+    their controller plan lives in output/daily_session/DATE/plan.json. Only
+    the exact dated journal named by that plan may use its session boundaries.
+    """
+    plan = _matched_plan(database, session_date)
+    if plan is None:
+        return None
+    try:
         bounds = tuple(datetime.fromisoformat(plan[key]) for key in ("opens_at", "closes_at"))
         if any(value.utcoffset() is None for value in bounds):
             return None
@@ -49,3 +66,25 @@ def load_indicator_session_bounds(
         return start, end
     except (OSError, UnicodeError, ValueError, TypeError, KeyError):
         return None
+
+
+def load_indicator_history_reader(
+    database: str | Path, session_date: date,
+) -> Callable[[str, date], PreparedBaseline | None] | None:
+    """Return a local read-only lookup under the matched plan's data root.
+
+    Constructing the reader does not create a history directory or database.
+    Missing history remains missing; the viewer never starts a provider request.
+    """
+    plan = _matched_plan(database, session_date)
+    if plan is None or load_indicator_session_bounds(database, session_date) is None:
+        return None
+    data_root = plan.get("data_root")
+    if not isinstance(data_root, str) or not data_root.strip():
+        return None
+    root = Path(data_root).expanduser().resolve()
+    journal = Path(database).expanduser().resolve()
+    if root / "output" != journal.parent.parent:
+        return None
+    from .history_stats import HistoryStore
+    return HistoryStore(root).lookup

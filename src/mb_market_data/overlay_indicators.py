@@ -11,8 +11,10 @@ from datetime import date, datetime, timezone
 
 from .indicator_core import (
     IndicatorResult, calculate_regular_session_turnover,
-    calculate_regular_session_volume, valid_share_count,
+    calculate_regular_session_volume, calculate_relative_regular_session_volume,
+    valid_share_count,
 )
+from .history_stats import BaselinePoint, PreparedBaseline
 from .observation_overlay import ET, OHLCV_INTERVAL, ObservationOverlayData
 
 UTC = timezone.utc
@@ -38,6 +40,9 @@ class VolumeIndicatorSnapshot:
     internal_gap_count: int
     total_completed_bar_volume: int | None
     preopen_completed_bar_volume: int | None
+    relative_volume: IndicatorResult
+    baseline: PreparedBaseline | None
+    baseline_point: BaselinePoint | None
 
 
 def _utc(value: datetime) -> datetime:
@@ -87,12 +92,60 @@ def _shares_reference(overlay, cutoff):
     return shares, observed, acquisition, reason
 
 
+def _relative_volume(
+    volume, *, overlay, bounds, baseline, baseline_error, live_mode, cutoff, gaps,
+):
+    """Validate the historical input independently of the current volume pair."""
+    point = None
+    accepted = None
+    status = "waiting"
+    reason = "Historical comparison has not been prepared for this symbol and session."
+    if baseline_error:
+        status, reason = "unavailable", "Historical comparison could not be read: " + baseline_error
+    elif baseline is not None:
+        if (baseline.symbol != overlay.symbol
+                or baseline.target_session != overlay.session_date
+                or baseline.lookback_sessions != 30
+                or baseline.definition_version != 1
+                or baseline.provider != "Schwab"
+                or baseline.volume_basis != "schwab_price_history_5m_as_returned_v1"
+                or bounds is None
+                or (baseline.target_open_utc, baseline.target_close_utc) != bounds
+                or (overlay.cache is not None and overlay.cache.provider != baseline.provider)):
+            status, reason = "unavailable", "Historical comparison does not match this symbol, session, schedule or volume basis."
+        elif live_mode and _utc(baseline.prepared_at_utc) > cutoff:
+            reason = "Historical comparison had not been prepared by the evaluation time."
+        else:
+            accepted = baseline
+            point = baseline.point_at(volume.through_utc) if volume.through_utc else None
+            if point is None:
+                status, reason = "unavailable", "The historical comparison has no matching volume boundary."
+            elif point.expected_sessions != 30 or point.contributing_sessions != 30 or point.median_volume is None:
+                status = "unavailable"
+                reason = (
+                    f"Historical coverage at this boundary: {point.contributing_sessions} of "
+                    "30 prior sessions. Missing historical bars are not treated as zero."
+                )
+            else:
+                status = "ready"
+                reason = "Current cumulative volume / median cumulative volume at the same time over 30 prior sessions."
+    relative = calculate_relative_regular_session_volume(
+        volume, point.median_volume if point is not None else None,
+        baseline_through_utc=volume.through_utc if point is not None else None,
+        baseline_status=status, baseline_reason=reason,
+        volume_coverage_complete=(gaps == 0),
+    )
+    return relative, accepted, point
+
+
 def build_volume_indicator_snapshot(
     overlay: ObservationOverlayData, *,
     session_open: datetime | None = None,
     session_close: datetime | None = None,
     live_mode: bool = False,
     evaluation_time_utc: datetime | None = None,
+    baseline: PreparedBaseline | None = None,
+    baseline_error: str | None = None,
 ) -> VolumeIndicatorSnapshot:
     """Evaluate #3 and #4 with supplied session bounds and explicit time policy.
 
@@ -113,6 +166,7 @@ def build_volume_indicator_snapshot(
     source_id = (f"{cache.provider}:{cache.symbol}:{cache.session_date}:"
                  f"{cache.source_payload_sha256}" if cache else None)
     policy = "recorded_receipt" if live_mode else "modeled_bar_completion"
+    bounds = _session_bounds(overlay.session_date, session_open, session_close)
 
     def assemble(*, total=None, preopen=None, through=None, status="unavailable",
                  reason, count=0, expected=0, missing=(), stale=False, gaps=0):
@@ -122,13 +176,17 @@ def build_volume_indicator_snapshot(
         turnover = calculate_regular_session_turnover(
             volume, shares, shares_reason=shares_reason,
         )
+        relative, matched_baseline, baseline_point = _relative_volume(
+            volume, overlay=overlay, bounds=bounds, baseline=baseline,
+            baseline_error=baseline_error, live_mode=live_mode, cutoff=cutoff, gaps=gaps,
+        )
         return VolumeIndicatorSnapshot(
             overlay.symbol, overlay.session_date, cutoff, volume, turnover,
             shares, shares_observed, shares_acquisition, source_id, received,
             policy, count, expected, missing, stale, gaps, total, preopen,
+            relative, matched_baseline, baseline_point,
         )
 
-    bounds = _session_bounds(overlay.session_date, session_open, session_close)
     if bounds is None:
         return assemble(reason="Regular-session opening and closing times are unavailable or invalid.")
     start, stop = bounds

@@ -33,9 +33,18 @@ REGULAR_SESSION_TURNOVER = IndicatorDefinition(
     (REGULAR_SESSION_VOLUME.definition_id,),
     "Regular-session volume or visible shares-outstanding reference changes",
 )
+RELATIVE_REGULAR_SESSION_VOLUME = IndicatorDefinition(
+    "relative_regular_session_volume", 1,
+    "Relative regular-session volume", "multiple",
+    (REGULAR_SESSION_VOLUME.definition_id,),
+    "Regular-session volume or its matching historical cumulative-volume baseline changes",
+)
 INDICATOR_DEFINITIONS: Mapping[str, IndicatorDefinition] = MappingProxyType({
     definition.definition_id: definition
-    for definition in (REGULAR_SESSION_VOLUME, REGULAR_SESSION_TURNOVER)
+    for definition in (
+        REGULAR_SESSION_VOLUME, REGULAR_SESSION_TURNOVER,
+        RELATIVE_REGULAR_SESSION_VOLUME,
+    )
 })
 
 
@@ -145,4 +154,58 @@ def calculate_regular_session_turnover(
         reason=("100 × regular-session bar volume / shares outstanding."
                 if volume.status == "ready" else volume.reason),
         through_utc=volume.through_utc,
+    )
+
+
+def calculate_relative_regular_session_volume(
+    volume: IndicatorResult, median_cumulative_volume: int | float | None, *,
+    baseline_through_utc: datetime | None,
+    baseline_status: str = "ready",
+    baseline_reason: str = "Matched cumulative volume from the prior 30 sessions.",
+    volume_coverage_complete: bool = True,
+) -> IndicatorResult:
+    """Compare #3 with a historical cumulative median at exactly its boundary.
+
+    The adapter certifies the source, sample count and coverage. A stale tail
+    may still support an explicitly partial comparison at its earlier boundary;
+    a gap before that boundary cannot support a cumulative-volume ratio.
+    """
+    if (volume.definition_id != REGULAR_SESSION_VOLUME.definition_id
+            or volume.definition_version != REGULAR_SESSION_VOLUME.version
+            or volume.unit != "shares"):
+        raise ValueError("Relative volume requires the registered regular-session volume result")
+    definition = RELATIVE_REGULAR_SESSION_VOLUME
+
+    def result(value=None, status="unavailable", reason=baseline_reason):
+        return result_for(
+            definition, value=value, status=status, reason=reason,
+            through_utc=volume.through_utc,
+        )
+
+    if volume.value is None or volume.status in {"waiting", "unavailable"}:
+        return result(status=volume.status, reason=volume.reason)
+    if not volume_coverage_complete:
+        return result(reason="The current cumulative volume has missing earlier intervals; a same-time comparison is unavailable.")
+    if baseline_status != "ready":
+        return result(status="waiting" if baseline_status == "waiting" else "unavailable")
+    if (baseline_through_utc is None or baseline_through_utc.utcoffset() is None
+            or volume.through_utc is None
+            or baseline_through_utc.astimezone(timezone.utc) != volume.through_utc):
+        return result(reason="The historical median and current volume do not have the same time boundary.")
+    if (isinstance(median_cumulative_volume, bool)
+            or not isinstance(median_cumulative_volume, (int, float))
+            or not math.isfinite(median_cumulative_volume)
+            or median_cumulative_volume < 0):
+        return result(reason="A finite, nonnegative historical cumulative-volume median is required.")
+    if median_cumulative_volume == 0:
+        return result(reason="The historical cumulative-volume median is zero; the ratio is undefined.")
+    if (isinstance(volume.value, bool) or not isinstance(volume.value, int)
+            or volume.value < 0):
+        return result(reason="Current cumulative volume must be a nonnegative integer.")
+    reason = baseline_reason
+    if volume.status == "partial":
+        reason = "Comparison uses the displayed earlier volume boundary. " + volume.reason
+    return result(
+        value=volume.value / median_cumulative_volume,
+        status=volume.status, reason=reason,
     )

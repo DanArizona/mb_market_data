@@ -1,0 +1,217 @@
+# Shared history store and same-time relative volume
+
+**Decision and implementation date:** November 29, 2026
+
+**Branch:** `experiment/overlay-unified-release-20261124`
+
+This implements the first historical reference store and indicator #5, following
+the accepted [regular-session volume and share-turnover pair](Volume_Indicators_2026-11-29.md).
+It also supplies a preparation command for one symbol or the entire opening Uni.
+The command and viewer share the configured market-data root across code checkouts.
+
+## Definition
+
+For target session D and completed regular-session boundary T:
+
+```
+relative_regular_session_volume(D, T)
+  = regular_session_volume(D, T)
+    / median(cumulative_regular_session_volume(d, T) for d in prior_30_sessions(D))
+```
+
+The result is a multiple, such as **1.50× the historical median**. Accumulate
+volume within each historical session first, then take the median across the
+30 sessions. This is not a median of individual bars, a mean of cumulative
+volumes, or a comparison against full-day volumes before the close.
+
+The existing completed-five-minute-bar volume result supplies the numerator.
+Shares outstanding, current price and market capitalization are not inputs to
+this indicator. The registered version-1 calculation explicitly depends on the
+regular-session volume result and accepts a matched historical median.
+
+### Which historical sessions and boundaries
+
+Preparation resolves the **30 immediately preceding trading sessions** using
+XNYS from the installed `exchange_calendars` package. The target session is
+excluded. Requests for an uncompleted historical session are rejected. The
+exact dates, actual opening/closing times and calendar version are saved.
+
+The first implementation supports a 09:30 ET regular open and actual aligned
+closes through 16:00 ET. A shortened session contributes cumulative volume
+through `min(T, its actual close)`. After that scheduled close its cumulative
+total is unchanged. It remains one of the same 30 sessions; it is not silently
+replaced by an older full day. The selected policy is part of the request identity.
+
+Time-of-day matching uses Eastern time across daylight-saving transitions.
+Each historical session uses its own calendar date and UTC offset. The viewer
+uses the target session bounds from its exact saved controller plan and rejects
+a prepared baseline with different target bounds.
+
+### Missing data and current coverage
+
+All 30 historical sessions must have complete returned five-minute coverage from
+their regular open through the comparison boundary, or their earlier scheduled
+close. A missing bar is not zero, including during a halt. An actual returned
+zero-volume bar is valid. If only 29 of 30 sessions support a boundary, the
+viewer reports that coverage and withholds the ratio. It does not substitute
+older days or calculate an unlabeled 29-session median.
+
+A historical curve can be complete at an early boundary and incomplete later.
+An earlier valid point remains usable even if the overall curve is Partial.
+A zero historical median makes the ratio undefined; it is not displayed as zero
+or infinity. An actual zero current numerator over a positive median is zero.
+
+The numerator and denominator always share the **current volume's supported
+boundary**, which may precede the viewer's evaluation time. A missing trailing
+portion of today's candles permits an explicitly Partial comparison at that
+earlier boundary. A missing opening or internal interval prevents a cumulative
+ratio, while the existing volume/turnover partial sums remain available.
+
+For example, the operator's saved MSFT display had volume through 10:25 and an
+evaluation time near 13:00. Its relative-volume denominator must be the median
+through 10:25, not the median near 13:00.
+
+## Storage and ownership
+
+The shared directory is derived from the configured market-data root:
+
+| Location | Contents |
+| --- | --- |
+| `history/reference_stats.sqlite3` | Source catalog, dated preparation identities, coverage and prepared cumulative-median curves |
+| `history/provider_data/` | Immutable exact provider responses, normalized histories and request/provenance manifests |
+| Existing `output/` journal directories | Existing MasterBot quote observations and daily session evidence |
+
+For the current MasterBot configuration, the first database will reside at:
+
+```
+C:\Users\danla\dailyflow_qa\daily_flow_candidate_20261106\market_data\history\reference_stats.sqlite3
+```
+
+This is one database across symbols and prepared reference dates. It is not
+inside the experimental code checkout, and changing a code branch does not
+select a separate data cache. No service or separate database server is required.
+The implementation uses Python's standard SQLite support and ordinary rollback
+journaling. Run one preparation command at a time; catalog writes are short
+transactions, and the viewer opens the database read-only.
+
+The `HistoryStore` constructor and lookup do not create files. Preparation or
+ingestion creates the directory and database on the machine executing that
+command. Publishing this code does not itself create a MasterBot database or
+download any historical data. Code, schema and documentation belong in GitHub;
+accumulated history remains under the local data root. Removing a symbol from
+Uni does not delete its retained history.
+
+## Identity, reuse and corrections
+
+A preparation identity includes exact symbol, target session and bounds,
+lookback, exact prior-session schedules, provider, volume basis, calendar
+version, calculation version, five-minute frequency and short-session policy.
+A prepared generation also pins its contributing source versions. A reader
+never substitutes a baseline for another date or symbol.
+
+The initial basis is `schwab_price_history_5m_as_returned_v1`. The provider's
+historical adjustment policy is recorded as **provider supplied / not
+independently established**. This does not promise a split-adjusted or otherwise
+corporate-action-normalized history. Another provider or adjustment basis must
+have a separate identity and an explicit adapter; data is not mixed silently.
+
+Raw bytes and normalized content have SHA-256 checks, and normalized candles
+must reproduce from the retained response. Prepared payloads also have a
+content check. Cached source validation uses catalog identity and file metadata
+to avoid re-reading unchanged payloads at every refresh. Each source's actual
+receipt and request parameters are preserved.
+
+Local preparation reuses a result when its request and source versions are
+unchanged. On the next target session, the common historical days are reused;
+only newly needed sessions require acquisition. An explicitly refreshed source
+supersedes the affected days and invalidates dependent prepared generations
+until preparation runs again. Older source and derived versions remain retained.
+Corrupt latest evidence is not replaced silently by an older good version.
+
+An already captured session with missing bars is distinct from a session never
+acquired. Default fetching fills uncaptured sessions. Known gaps remain visible
+and require explicit `--refresh-history` to try another provider response. This
+prevents a bounded Uni batch from repeatedly spending its allowance on the
+first few sparse symbols. Provider/request failures remain separately visible.
+
+Historical mode may use history retrieved after the displayed session. This is
+a retrospective calculation from retained provider history, not reconstruction
+of the exact data revision or delivery time available to the original live
+process. Live mode rejects preparation timestamps later than evaluation time.
+Preparation also rejects source receipt times later than its own clock.
+Preserving original point-in-time availability for general backtests remains a
+separate requirement; these histories must not be mislabeled as that evidence.
+
+## Preparation and provider access
+
+`probes/prepare_volume_history.py` accepts explicit symbols or a validated
+opening proposal for the target session. Without `--fetch-missing`, it performs
+only local calculation/persistence and reports missing coverage. It never
+initializes a provider client or prompts for a password on that path.
+
+With explicit fetching, the command initializes one client lazily when needed.
+It makes at most one application `price_history` attempt per selected symbol's
+needed range, using minute frequency 5, explicit aware start/end dates and
+regular-session data. It adds no application retry loop. Request allowance
+defaults to five calls and spacing to one second; both are explicit command
+parameters. A cache hit, known captured gap or exhausted allowance causes no
+new client initialization by itself.
+
+The application attempt count **does not include** SDK retries or token traffic.
+Transport-level collection metrics remain the previously deferred task. The
+five-call default here is a batch-preparation allowance, not a change to the
+existing live OHLCV worker's rolling-minute policy or a guarantee about total
+HTTP traffic. Initial backfills should run outside active collection.
+
+The CLI records per-symbol outcomes and continues after individual failures.
+READY exits 0. INCOMPLETE or ERROR exits 2. A partially supported curve is useful
+at its complete boundaries even when the entire preparation is INCOMPLETE.
+
+Thirty-session Schwab coverage is **not assumed or established by synthetic
+tests**. Actual returned candles determine readiness. Historical acquisition
+requires authentication but not an open market. See the
+[MasterBot preparation runbook](../runbooks/Prepare_Volume_History_2026-11-29.md)
+for the initial MSFT command and opening-Uni batch form.
+
+## Delivered scope and next integration
+
+This increment supplies the reusable preparation function, persistent store,
+single-symbol and opening-Uni commands, and read-only consumption on the
+Indicators tab in both Real Time and Historical mode. A baseline becoming
+available is picked up by the normal indicator refresh.
+
+It does not yet schedule preparation automatically after the next-Uni handoff
+or authenticate a background fetch on a chart-symbol change. Those entry points
+can call the same preparation function after real historical coverage has been
+checked. Missing history currently displays readiness information while the
+existing quote collection, Hot admission and volume indicators continue.
+The chart's current-session candles still come from its existing OHLCV worker;
+historical reference preparation does not broaden that live collection scope.
+
+No strategy/order actions, optimizer, alternate-membership simulator or provider
+switching interface are introduced. Bounded studies of our own observations
+retain the roadmap's D-031 constraints.
+
+## Validation
+
+Offline checks cover cumulative-before-median arithmetic, exact session/time
+identity, missing versus zero bars, early closes, DST, retained source equality,
+reuse and invalidation, clock ordering, explicit request limits, local-only
+behavior, known-gap retry avoidance, serialized Dash callbacks and isolation of
+history failures from the first indicator pair. Fixtures are synthetic and no
+provider call or password entry is permitted by the workspace verifier.
+
+The combined verification result is recorded in the experimental release plan.
+Actual Schwab historical coverage and the third card's MasterBot desktop display
+remain to be observed with the runbook commands; they are not claimed from
+these automated tests.
+
+### Implementation references
+
+- `src/mb_market_data/history_stats.py`: catalog, source retention and preparation.
+- `src/mb_market_data/history_preparation.py`: calendar, optional bounded fetching and batch reporting.
+- `src/mb_market_data/indicator_core.py`: pure same-boundary ratio.
+- `src/mb_market_data/overlay_indicators.py`: current-data and baseline compatibility.
+- `src/mb_market_data/indicator_view.py`: third card and source/coverage details.
+- [Schwabdev API reference](https://github.com/tylerebowers/Schwabdev/blob/main/docs/pages-raw/api.md): price-history request parameters.
+- [exchange_calendars](https://github.com/gerrymanoim/exchange_calendars): actual session schedules.

@@ -6,7 +6,9 @@ import tempfile
 import unittest
 from zoneinfo import ZoneInfo
 
-from mb_market_data.indicator_session import load_indicator_session_bounds
+from mb_market_data.indicator_session import (
+    load_indicator_history_reader, load_indicator_session_bounds,
+)
 
 
 DAY = date(2026, 11, 27)
@@ -69,6 +71,28 @@ class TestIndicatorSession(unittest.TestCase):
                 self.plan["closes_at"] = close
                 self.save()
                 self.assertIsNone(load_indicator_session_bounds(self.journal, DAY))
+
+    def test_history_reader_uses_shared_plan_root_without_creating_storage(self):
+        self.plan["data_root"] = self.temp.name
+        self.save()
+        before = self.plan_path.read_bytes()
+        lookup = load_indicator_history_reader(self.journal, DAY)
+        self.assertIsNotNone(lookup)
+        self.assertIsNone(lookup("MSFT", DAY))
+        self.assertFalse((Path(self.temp.name) / "history").exists())
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(before, self.plan_path.read_bytes())
+
+    def test_history_root_must_belong_to_the_exact_matched_session(self):
+        for data_root in (None, "", str(Path(self.temp.name) / "another-market-root")):
+            with self.subTest(data_root=data_root):
+                self.plan["data_root"] = data_root
+                self.save()
+                self.assertIsNone(load_indicator_history_reader(self.journal, DAY))
+        self.plan["data_root"] = self.temp.name
+        self.plan["journal"] = str(self.journal.with_name("other.sqlite3"))
+        self.save()
+        self.assertIsNone(load_indicator_history_reader(self.journal, DAY))
 
 
 if __name__ == "__main__":

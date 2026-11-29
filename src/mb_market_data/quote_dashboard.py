@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import sqlite3
 import time as perf_timer
 from datetime import date, datetime, time, timezone
 from pathlib import Path
@@ -19,6 +20,7 @@ from mb_market_data.membership_browser import (
 from mb_market_data.observation_overlay import ObservationOverlayData
 from mb_market_data.indicator_view import volume_indicator_children
 from mb_market_data.overlay_indicators import build_volume_indicator_snapshot
+from mb_market_data.history_stats import PreparedBaseline
 from mb_market_data.observation_overlay_view import (
     CHANNEL_COLORS,
     OverlayPointStyle,
@@ -987,6 +989,7 @@ def create_quote_dashboard(
     operator_actions: Any | None = None,
     synthetic_operator_demo: bool = False,
     indicator_session_bounds: tuple[datetime, datetime] | None = None,
+    indicator_baseline_lookup: Callable[[str, date], PreparedBaseline | None] | None = None,
 ) -> Any:
     """Create a local interactive dashboard for one replay controller."""
 
@@ -1024,6 +1027,13 @@ def create_quote_dashboard(
     indicator_open, indicator_close = indicator_session_bounds or (None, None)
 
     def indicator_children(overlay: ObservationOverlayData | None) -> list[Any]:
+        baseline = None
+        baseline_error = None
+        if overlay is not None and indicator_baseline_lookup is not None:
+            try:
+                baseline = indicator_baseline_lookup(overlay.symbol, overlay.session_date)
+            except (OSError, ValueError, sqlite3.DatabaseError) as error:
+                baseline_error = str(error)
         snapshot = (
             build_volume_indicator_snapshot(
                 overlay,
@@ -1031,6 +1041,8 @@ def create_quote_dashboard(
                 session_close=indicator_close,
                 live_mode=live_mode,
                 evaluation_time_utc=datetime.now(timezone.utc) if live_mode else None,
+                baseline=baseline,
+                baseline_error=baseline_error,
             )
             if overlay is not None else None
         )

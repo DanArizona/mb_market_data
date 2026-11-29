@@ -19,6 +19,13 @@ indicators and the next historical-baseline example. The
 [first volume-indicator contract](contracts/Volume_Indicators_2026-11-29.md)
 records the completed-bar implementation and its evidence limits.
 
+**Shared-history update (2026-11-29):** D-033 accepts one local history/statistics
+store under the configured market-data root, reusable preparation for opening
+Uni and individual symbols, and dated same-time volume references. The
+[history-store contract](contracts/Historical_Volume_Reference_2026-11-29.md)
+records the implementation, 30-session coverage rules and remaining provider
+data check. Automatic scheduling of preparation remains a later integration.
+
 This is the authoritative high-level project record. Weekly chats—named `week YYYY-MM-DD`—perform detailed planning, implementation, testing, and evidence review. Durable conclusions from those chats should be incorporated here periodically. A weekly plan does not change canonical architecture, status, or priorities until its durable conclusion is promoted into this roadmap.
 
 Status terms used here:
@@ -485,6 +492,7 @@ A GUI click, an accepted command, or a process exit code alone is insufficient w
 | D-030 | Keep opening Focus at 40 symbols while operational experience and multi-session evidence accumulate. Membership-cutoff and size refinements must not block the next project milestone; their meaningful later test is coverage of symbols promoted—or that should have been promoted—into Hot. | Active |
 | D-031 | Provider-sourced historical data is the primary path for broader research and optimization; caching it locally does not make it our collected polling evidence. Bounded short-term studies may use the actual recorded observation stream with explicit selection, coverage, cadence, and fidelity assumptions. Claims about different membership or sampling policies require adequate actual input data; absent observations must not be fabricated or silently inferred. General counterfactual membership simulation is not an initial framework requirement. | Active; user clarification 2026-11-28; refines and supersedes D-017 |
 | D-032 | Implement regular-session volume (#3) and `100 * regular_session_volume / shares_outstanding` (#4) together, then same-time historical cumulative relative volume (#5). Current price cancels from the accepted turnover definition; summed bar dollar volume and fixed-cap price weighting are not selected. The first adapter may use explicitly labeled completed five-minute bars with visible coverage and time limits. | Active; user selection 2026-11-29; supersedes the first-indicator deferral in D-028 |
+| D-033 | Retain provider history and prepared reference statistics under the configured market-data root: `history/reference_stats.sqlite3` and `history/provider_data/`. Reuse histories across symbols' dated calculations and code checkouts. Prepare a configured feature for opening Uni or requested symbols; a missing cache result must not block existing observation collection. Indicator #5 uses the cumulative median at the same supported time across the immediately prior 30 sessions; missing bars are not zero and shortened days contribute through their actual close. | Active; user approved shared local storage 2026-11-29. Store, explicit preparation commands and read-only indicator consumption implemented; automatic preparation scheduling remains subsequent work. |
 
 ## Maintenance protocol
 
@@ -635,3 +643,20 @@ A GUI click, an accepted command, or a process exit code alone is insufficient w
 - Superseded D-017 with D-031 while preserving the older decision and update
   log as historical records. The [Indicator Framework architecture proposal](contracts/Indicator_Framework_Architecture_2026-11-28.md)
   develops these boundaries; its implementation choices remain proposed.
+
+### 2026-11-29 — Shared history and relative volume
+
+- Implemented a local SQLite reference catalog with retained raw/normalized
+  provider histories, source checks and dated versioned cumulative-median curves.
+- Added a local-only preparation command with optional bounded historical
+  acquisition for explicit symbols or a matched opening-Uni proposal.
+- Added indicator #5 to the existing Indicators tab, using the current volume's
+  actual supported boundary. Missing historical coverage or internal current
+  gaps withhold the ratio without disabling the first two indicators.
+- The combined experimental verifier passed 300/300 tests in 4.804 seconds,
+  zero failures/errors/skips, with external network and password prompts blocked.
+  Real provider history coverage and the third card's MasterBot desktop display
+  remain to be observed. No extra open-market session is required for that work.
+- Preserved the deferred transport/retry metrics and general research/trading
+  scope. The [preparation runbook](runbooks/Prepare_Volume_History_2026-11-29.md)
+  supplies the immediate saved-MSFT and opening-Uni commands.

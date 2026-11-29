@@ -13,6 +13,7 @@ from mb_market_data.observation_overlay import (
     ObservationOverlayProjector,
     OverlayCandle,
 )
+from mb_market_data.history_stats import BaselinePoint, PreparedBaseline
 from mb_market_data.quote_dashboard import create_quote_dashboard
 from mb_market_data.quote_dashboard_replay import QuoteDashboardReplayController
 from mb_market_data.quote_journal_replay import (
@@ -34,6 +35,35 @@ def at(hour: int, minute: int, second: int = 0) -> datetime:
 
 
 BOUNDS = (at(9, 30), at(13, 0))
+
+
+def history_baseline(
+    symbol: str = "AAA", *, first: float = 50, second: float = 200,
+    missing_second: bool = False,
+) -> PreparedBaseline:
+    """Synthetic provider history; no network, catalog or credentials."""
+    points = tuple(
+        BaselinePoint(
+            through_minute=570 + index * 5,
+            median_volume=(None if missing_second and index == 2 else
+                           first if index == 1 else second * (index - 1)),
+            contributing_sessions=29 if missing_second and index == 2 else 30,
+            expected_sessions=30,
+            missing_sessions=(date(2026, 11, 25),) if missing_second and index == 2 else (),
+            short_sessions=(),
+        )
+        for index in range(1, 43)
+    )
+    return PreparedBaseline(
+        symbol=symbol, target_session=DAY, lookback_sessions=30,
+        provider="Schwab", volume_basis="schwab_price_history_5m_as_returned_v1",
+        target_open_utc=BOUNDS[0], target_close_utc=BOUNDS[1],
+        calendar_version="synthetic dashboard fixture", definition_version=1,
+        prepared_at_utc=at(9, 0), source_fingerprint="c" * 64,
+        source_ids=("b" * 64,), request_key="d" * 64,
+        status="partial" if missing_second else "ready",
+        reason="Synthetic prior-session history fixture.", points=points,
+    )
 
 
 def source_cache(
@@ -190,6 +220,8 @@ class TestIndicatorDashboard(unittest.TestCase):
         self.assertIn("13:01:00 ET", find_component(tree, "indicator-source-received")["children"])
         self.assertIn("Historical", find_component(tree, "indicator-mode")["children"])
         self.assertIn("does not reconstruct", json.dumps(tree))
+        self.assertEqual(find_component(tree, "indicator-relative-volume-value")["children"], "—")
+        self.assertEqual(find_component(tree, "indicator-relative-volume-status")["children"], "Waiting")
         response = self.refresh(app, client)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(find_component(response.get_json(), "indicator-turnover-value")["children"], "0.03%")
@@ -282,6 +314,81 @@ class TestIndicatorDashboard(unittest.TestCase):
         tree = self.layout(app.server.test_client())
         self.assertEqual(find_component(tree, "indicator-volume-status")["children"], "Not ready")
         self.assertEqual(find_component(tree, "indicator-volume-value")["children"], "—")
+
+    def test_relative_volume_matches_replay_boundary_and_stale_tail(self):
+        controller = make_controller()
+        app, client = self.app(controller, indicator_baseline_lookup=lambda symbol, day: history_baseline(symbol))
+        initial = self.layout(client)
+        self.assertEqual(find_component(initial, "indicator-relative-volume-value")["children"], "1.50×")
+        self.assertIn("200 shares · through 09:40 ET", find_component(initial, "indicator-history-median")["children"])
+        self.assertIn("30 of 30", find_component(initial, "indicator-history-coverage")["children"])
+        controller.seek(at(9, 35))
+        earlier = self.refresh(app, client).get_json()
+        self.assertEqual(find_component(earlier, "indicator-relative-volume-value")["children"], "2.00×")
+        self.assertIn("09:35 ET", find_component(earlier, "indicator-history-median")["children"])
+        controller.seek(at(9, 45))
+        stale = self.refresh(app, client).get_json()
+        self.assertEqual(find_component(stale, "indicator-relative-volume-value")["children"], "1.50×")
+        self.assertEqual(find_component(stale, "indicator-relative-volume-status")["children"], "Partial data")
+        self.assertIn("09:40:00 ET", find_component(stale, "indicator-relative-volume-through")["children"])
+
+    def test_relative_volume_looks_up_the_successfully_selected_symbol(self):
+        controller = make_controller()
+        calls = []
+        baselines = {"AAA": history_baseline(), "BBB": history_baseline("BBB", first=1000, second=2500)}
+
+        def lookup(symbol, day):
+            calls.append((symbol, day))
+            return baselines[symbol]
+
+        app, client = self.app(controller, indicator_baseline_lookup=lookup)
+        controller.select_overlay_symbol("BBB")
+        changed = self.refresh(app, client, symbol="BBB", symbol_trigger=True).get_json()
+        self.assertEqual(find_component(changed, "indicator-relative-volume-value")["children"], "2.00×")
+        self.assertIn("2,500 shares", find_component(changed, "indicator-history-median")["children"])
+        self.assertEqual(calls[-1], ("BBB", DAY))
+        rejected = self.refresh(app, client, symbol=None, symbol_trigger=True)
+        self.assertEqual(rejected.status_code, 204)
+        self.assertEqual(calls[-1], ("BBB", DAY))
+
+    def test_incomplete_prior_history_reports_coverage_without_hiding_current_volume(self):
+        app, client = self.app(
+            make_controller(), indicator_baseline_lookup=lambda symbol, day: history_baseline(symbol, missing_second=True),
+        )
+        tree = self.refresh(app, client).get_json()
+        self.assertEqual(find_component(tree, "indicator-volume-value")["children"], "300")
+        self.assertEqual(find_component(tree, "indicator-turnover-value")["children"], "0.03%")
+        self.assertEqual(find_component(tree, "indicator-relative-volume-value")["children"], "—")
+        self.assertIn("29 of 30", find_component(tree, "indicator-history-coverage")["children"])
+        self.assertEqual(find_component(tree, "indicator-history-median")["children"], "Unavailable")
+        self.assertIn("2026-11-25", json.dumps(tree))
+
+    def test_history_read_error_isolated_and_recovers_on_refresh(self):
+        controller = make_controller()
+        available = False
+
+        def lookup(symbol, day):
+            if not available:
+                raise ValueError("Saved source failed its integrity check")
+            return history_baseline(symbol)
+
+        app, client = self.app(controller, indicator_baseline_lookup=lookup)
+        failed = self.layout(client)
+        self.assertEqual(find_component(failed, "indicator-volume-value")["children"], "300")
+        self.assertEqual(find_component(failed, "indicator-relative-volume-status")["children"], "Not ready")
+        self.assertIn("integrity check", find_component(failed, "indicator-relative-volume-reason")["children"])
+        available = True
+        recovered = self.refresh(app, client).get_json()
+        self.assertEqual(find_component(recovered, "indicator-relative-volume-value")["children"], "1.50×")
+
+    def test_mismatched_history_does_not_display_another_symbols_median(self):
+        _, client = self.app(
+            make_controller(), indicator_baseline_lookup=lambda symbol, day: history_baseline("BBB"),
+        )
+        tree = self.layout(client)
+        self.assertEqual(find_component(tree, "indicator-volume-value")["children"], "300")
+        self.assertEqual(find_component(tree, "indicator-relative-volume-value")["children"], "—")
+        self.assertEqual(find_component(tree, "indicator-history-median")["children"], "Unavailable")
 
 
 if __name__ == "__main__":

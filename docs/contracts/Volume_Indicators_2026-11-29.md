@@ -3,7 +3,9 @@
 **Decision date:** November 29, 2026
 
 **Scope:** First experimental calculation and Indicators panel. Example #5,
-relative cumulative volume at the same time of day, is next.
+relative cumulative volume at the same time of day, is implemented by the
+subsequent [shared-history increment](Historical_Volume_Reference_2026-11-29.md).
+The original two-indicator evidence below remains specific to that earlier checkpoint.
 
 ## Accepted definitions
 
@@ -210,14 +212,16 @@ Partial coverage should remain explicit on both cards. A desktop screenshot and
 the short verification summary are sufficient; no full console transcript is
 needed.
 
-## Next example: #5
+## Follow-on example: #5
 
 Next, prepare the median cumulative regular-session volume through each aligned
 time boundary across the prior 30 completed trading sessions. Accumulate within
 each historical session before taking the cross-session median. Today's volume
 must use the matching time boundary and a compatible volume basis.
 
-Historical intraday coverage, short-session policy and missing-history handling
-must be specified for that dataset. The 30-session baseline is not implemented
-by this increment. Provider history remains the primary broad-research source;
-bounded fixed-observation studies retain decision D-031's coverage limits.
+The original two-card increment did not implement the 30-session baseline.
+The later November 29 [history-store and relative-volume implementation](Historical_Volume_Reference_2026-11-29.md)
+adds that calculation, its shared catalog and explicit preparation command.
+Genuine provider coverage remains to be checked on MasterBot. Provider history
+remains the primary broad-research source; bounded fixed-observation studies
+retain decision D-031's coverage limits.

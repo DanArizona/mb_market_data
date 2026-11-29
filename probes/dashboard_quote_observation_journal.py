@@ -28,7 +28,9 @@ from mb_market_data.observation_overlay import (
     load_observation_overlay_cache,
 )
 from mb_market_data.quote_dashboard import create_quote_dashboard
-from mb_market_data.indicator_session import load_indicator_session_bounds
+from mb_market_data.indicator_session import (
+    load_indicator_history_reader, load_indicator_session_bounds,
+)
 from mb_market_data.overlay_indexed_selection import IndexedOverlaySymbolSelection
 from mb_market_data.overlay_live_tail import ReadOnlyJournalTail
 from mb_market_data.overlay_live_ohlcv import LiveOHLCVReader
@@ -379,6 +381,9 @@ def main(argv: list[str] | None = None) -> int:
         app = create_quote_dashboard(
             controller,
             indicator_session_bounds=load_indicator_session_bounds(
+                args.database, reader.session_date,
+            ),
+            indicator_baseline_lookup=load_indicator_history_reader(
                 args.database, reader.session_date,
             ),
             request_server_stop=request_viewer_stop,

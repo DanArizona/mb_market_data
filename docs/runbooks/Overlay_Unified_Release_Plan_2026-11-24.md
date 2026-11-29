@@ -923,3 +923,45 @@ prepare the prior-session cumulative-volume median at matching time boundaries
 after establishing suitable provider-history coverage. The selected-symbol
 MSFT snapshot would be compared with a 10:25 historical denominator, not a
 denominator at the later journal evaluation time.
+
+## November 29 — Shared historical references and indicator #5
+
+The operator approved shared local storage under the configured market-data
+root and reusable preparation for opening Uni and individual-symbol requests.
+The implementation now adds `history/reference_stats.sqlite3` and retained raw
+provider evidence under `history/provider_data/`, created when preparation runs
+on that machine. Different code checkouts use the same configured data root.
+
+The preparation command computes cumulative volume within each historical day,
+then the median over the immediately preceding 30 trading sessions at each
+five-minute boundary. It uses explicit calendar schedules, including early
+closes and daylight-saving changes, and never fills missing bars with zero.
+Source identities, original bytes, coverage and derived generations are retained.
+Unchanged results are reused; revised sources invalidate affected references.
+
+The command is local-only by default. Explicit bounded fetching acquires needed
+provider history, reuses one client, and reports application calls separately
+from unmeasured SDK retry/token traffic. Known captured gaps do not cause
+automatic repeated requests. One command accepts a whole opening-Uni proposal.
+Automatic daily handoff scheduling and chart-change background fetching are
+subsequent integrations using this same preparation function.
+
+The Indicators tab now includes **Relative regular-session volume**. It reads
+the exact symbol/session baseline locally and compares through the current
+volume's supported boundary. Trailing stale candles allow a clearly partial
+earlier-time comparison; internal gaps prevent a cumulative ratio. Missing or
+unreadable historical references leave the first two indicators usable.
+
+**Verification:** 300/300 offline workspace tests passed in 4.804 seconds,
+zero failures/errors/skips, Dash 2.18.2 and Plotly 6.5.2. The 59 added checks cover
+the store, provider preparation, same-boundary calculation, callback behavior
+and read-only session binding. Network and password prompts were blocked.
+An independent review found no blocking issue in the calculation/UI integration.
+No genuine history request or new browser desktop demonstration occurred here.
+
+The next concrete action is the runbook's one-symbol MSFT history preparation
+on MasterBot, followed by the existing saved November 27 view. Historical data
+acquisition requires authentication but not an open market. Actual Schwab
+coverage determines readiness; 30-session availability is not assumed.
+See the [contract](../contracts/Historical_Volume_Reference_2026-11-29.md) and
+[MasterBot runbook](Prepare_Volume_History_2026-11-29.md).
