@@ -979,6 +979,8 @@ class TestQuoteDashboard(unittest.TestCase):
             (key, callback)
             for key, callback in app.callback_map.items()
             if any(item["id"] == "replay-clock" for item in callback["inputs"])
+            and isinstance(callback["output"], list)
+            and any(item.component_id == "observation-overlay-chart" for item in callback["output"])
         ]
         self.assertEqual(len(overlay_callbacks), 1)
         callback_key, callback = overlay_callbacks[0]

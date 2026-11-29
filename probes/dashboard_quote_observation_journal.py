@@ -28,6 +28,7 @@ from mb_market_data.observation_overlay import (
     load_observation_overlay_cache,
 )
 from mb_market_data.quote_dashboard import create_quote_dashboard
+from mb_market_data.indicator_session import load_indicator_session_bounds
 from mb_market_data.overlay_indexed_selection import IndexedOverlaySymbolSelection
 from mb_market_data.overlay_live_tail import ReadOnlyJournalTail
 from mb_market_data.overlay_live_ohlcv import LiveOHLCVReader
@@ -39,7 +40,7 @@ from mb_market_data.quote_dashboard_replay import (
 from mb_market_data.quote_journal_replay import QuoteJournalReplayReader
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Project a completed daily quote journal and serve its current "
@@ -132,7 +133,7 @@ def parse_args() -> argparse.Namespace:
             "Nasdaq halt markers and intervals; follows updates in Real Time"
         ),
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not 1 <= args.port <= 65_535:
         parser.error("--port must be between 1 and 65535")
     if args.real_time_data_root is not None and args.start_at_beginning:
@@ -162,8 +163,8 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     print()
     print("MasterBot market-state dashboard")
     print("=" * 79)
@@ -377,6 +378,9 @@ def main() -> int:
         replay = controller.snapshot()
         app = create_quote_dashboard(
             controller,
+            indicator_session_bounds=load_indicator_session_bounds(
+                args.database, reader.session_date,
+            ),
             request_server_stop=request_viewer_stop,
             live_mode=live_tail is not None,
             live_refresh=live_refresh,

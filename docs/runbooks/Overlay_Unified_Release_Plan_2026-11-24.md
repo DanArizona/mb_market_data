@@ -864,3 +864,38 @@ with clear input/output, dependency, time and state interfaces and a small
 calculation/display path; the first example can remain simple. Existing
 transport/retry-metrics deferral and the decision not to require another live
 session before indicator development remain unchanged.
+
+## November 29 — First composed volume indicators
+
+The operator selected regular-session volume (#3) and regular-session share
+turnover (#4) together, with same-time historical cumulative relative volume
+(#5) next. The accepted turnover formula is
+`100 * regular_session_volume / shares_outstanding`; price cancels, and neither
+summed bar dollar volume nor fixed-cap price weighting is selected.
+
+The first experimental implementation adds versioned pure calculations, a
+completed-five-minute-bar adapter, and two cards in the existing Indicators
+tab. Regular-session volume is the total of returned completed bars through
+the saved regular close, less the preopen bars from that same dataset. Both
+results show coverage, through time, source and denominator metadata. Missing
+bars cause partial coverage rather than zero-filled volume; missing or invalid
+shares leave turnover unavailable. A matched saved daily plan supplies the
+session bounds, including the November 27 early close. No new calendar
+dependency is required by the viewer.
+
+The panel follows the chart symbol and updates in historical and live modes.
+Historical bar-completion availability is explicitly modeled; live mode also
+requires source receipt. The selected-symbol acquisition policy is unchanged.
+The new `probes/view_saved_volume_indicators.py` resolves the existing dated
+journal and latest raw-validated symbol bundle from `--plan-file` and opens the
+unified historical viewer. It performs no provider requests or authentication.
+
+**Verification:** 241/241 offline workspace tests passed in 4.508 seconds,
+zero failures/errors/skips, Dash 2.18.2 / Plotly 6.5.2, with network and password
+prompts blocked. An independent review ran all 41 new checks successfully.
+Desktop visual verification on MasterBot remains pending; no genuine saved
+Schwab dataset was present in the development workspace. The exact quote-counter
+regular-session adapter and historical baseline #5 remain subsequent work.
+
+Definitions, limits, and exact MasterBot update and saved-session launch commands
+are in the [volume-indicator contract](../contracts/Volume_Indicators_2026-11-29.md).

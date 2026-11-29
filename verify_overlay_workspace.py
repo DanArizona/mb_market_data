@@ -67,13 +67,19 @@ def main() -> int:
         "test_live_ohlcv_one_shot_preflight",
         "test_daily_viewer_lifecycle",
         "test_overlay_operator_controls",
+        "test_volume_indicators",
+        "test_indicator_dashboard",
+        "test_indicator_session",
+        "test_saved_indicator_viewer",
     ]
     suite = unittest.defaultTestLoader.loadTestsFromNames(modules)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    passed = result.wasSuccessful() and result.testsRun == 200 and not result.skipped
+    expected_tests = 241
+    passed = result.wasSuccessful() and result.testsRun == expected_tests and not result.skipped
     report = {
         "result": "PASS" if passed else "FAIL",
         "tests_run": result.testsRun,
+        "expected_tests": expected_tests,
         "failures": len(result.failures),
         "errors": len(result.errors),
         "skipped": len(result.skipped),

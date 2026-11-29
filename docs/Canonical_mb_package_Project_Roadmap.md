@@ -14,6 +14,11 @@ when their sampling and coverage limitations are explicit. The related
 is a development proposal. This update does not refresh unrelated dated
 implementation milestones in this roadmap.
 
+**Focused decision update (2026-11-29):** D-032 selects the first two volume
+indicators and the next historical-baseline example. The
+[first volume-indicator contract](contracts/Volume_Indicators_2026-11-29.md)
+records the completed-bar implementation and its evidence limits.
+
 This is the authoritative high-level project record. Weekly chats—named `week YYYY-MM-DD`—perform detailed planning, implementation, testing, and evidence review. Durable conclusions from those chats should be incorporated here periodically. A weekly plan does not change canonical architecture, status, or priorities until its durable conclusion is promoted into this roadmap.
 
 Status terms used here:
@@ -475,10 +480,11 @@ A GUI click, an accepted command, or a process exit code alone is insufficient w
 | D-025 | Current-day `OV_DECISION` is calculated from Schwab API candles over `00:00 <= start < 09:00 ET`; ToS volume is neither an input nor a required match. The production cutoff moved from 08:25 to 09:00 after the September 24 cutoff study showed 38/40 final-member agreement at 09:00 versus 33/40 at 08:25, while retaining 30 minutes of operational margin. | Active |
 | D-026 | ToS roster publication is outbound and unverified. No ToS CSV export/readback is required for OV, Focus, or adapter confirmation. | Active |
 | D-027 | After closing production defects exposed by the first live API-only session, the next feature priority is a playback-only, read-only, one-symbol/one-session Observation Overlay/OOOHLCV MVP. The concurrent hierarchy transition follows immediately afterward. | Active; September 24 production hardening is complete and the MVP resumes |
-| D-028 | Observation Overlay expansion features—live mode; multi-symbol/session/day views; indicators, signals, events, and holdings; configurable periods; alternate providers; and algorithm/backtesting use—are deferred, not dropped. | Active |
+| D-028 | Observation Overlay expansion features—live mode; multi-symbol/session/day views; indicators, signals, events, and holdings; configurable periods; alternate providers; and algorithm/backtesting use—are deferred, not dropped. | Historical deferral; first indicator scope superseded by D-032; other scopes retain their later dated decisions |
 | D-029 | A daily-universe snapshot must carry independently validated completed-session volume evidence. A next-morning `quote.totalVolume` snapshot is not accepted merely because the regular-trade timestamp still names the prior session. | Completed; same-date post-close gate live-validated September 24 |
 | D-030 | Keep opening Focus at 40 symbols while operational experience and multi-session evidence accumulate. Membership-cutoff and size refinements must not block the next project milestone; their meaningful later test is coverage of symbols promoted—or that should have been promoted—into Hot. | Active |
 | D-031 | Provider-sourced historical data is the primary path for broader research and optimization; caching it locally does not make it our collected polling evidence. Bounded short-term studies may use the actual recorded observation stream with explicit selection, coverage, cadence, and fidelity assumptions. Claims about different membership or sampling policies require adequate actual input data; absent observations must not be fabricated or silently inferred. General counterfactual membership simulation is not an initial framework requirement. | Active; user clarification 2026-11-28; refines and supersedes D-017 |
+| D-032 | Implement regular-session volume (#3) and `100 * regular_session_volume / shares_outstanding` (#4) together, then same-time historical cumulative relative volume (#5). Current price cancels from the accepted turnover definition; summed bar dollar volume and fixed-cap price weighting are not selected. The first adapter may use explicitly labeled completed five-minute bars with visible coverage and time limits. | Active; user selection 2026-11-29; supersedes the first-indicator deferral in D-028 |
 
 ## Maintenance protocol
 

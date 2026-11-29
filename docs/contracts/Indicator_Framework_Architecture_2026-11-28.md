@@ -1,14 +1,16 @@
 # Indicator Framework: architecture and development proposal
 
 **Date:** November 28, 2026  
-**Status:** Design proposal for discussion; no indicator engine, storage migration,
-new provider subscription, backtest engine, or trading activation is implemented
-by this document.
+**Status:** Broader architecture proposal. The first volume-indicator increment
+was selected on November 29; see the
+[accepted definitions and implementation](Volume_Indicators_2026-11-29.md).
+Storage expansion, new providers, backtesting and trading remain later work.
 
 This proposal records the user's requirements and subsequent clarification about
 short-term studies using MasterBot observations. Recommendations below remain
-recommendations until accepted through the development discussion. No first
-indicator formula has been selected.
+recommendations until accepted through the development discussion. The operator
+has now selected regular-session volume (#3) and share turnover (#4) together,
+followed by historical same-time cumulative relative volume (#5).
 
 ## 1. Direction and scope
 
@@ -512,10 +514,13 @@ The first prototype should establish:
 6. Checks that incremental/reference calculation, restart, warm-up, parameter
    isolation and historical cutoffs behave consistently.
 
-The first formula remains a product choice to make after reviewing the framework.
-The prototype should use a small genuine provider dataset plus narrowly scoped
-synthetic fixtures for otherwise difficult boundary cases. Tests are not a claim
-that local polling journals have become unrestricted backtest data.
+The first formulas were selected on November 29: regular-session volume and
+`100 * regular_session_volume / shares_outstanding`, followed by example #5.
+The first adapter uses retained completed five-minute candles and an explicit
+coverage/status model; see the [volume-indicator contract](Volume_Indicators_2026-11-29.md).
+Development checks use synthetic fixtures; a real saved-session desktop review
+uses the operator's existing MasterBot evidence. Tests are not a claim that
+local polling journals have become unrestricted backtest data.
 
 Later, add capabilities when required by actual indicators:
 
@@ -536,7 +541,7 @@ MasterBot timing correction as prerequisites.
 Repository source was inspected at the published experimental checkpoint
 `99dbbca53d9cd117ff66eef74752d13c4b7185b5` and its equivalent local source tree.
 
-- [Current Indicators placeholder](../../src/mb_market_data/quote_dashboard.py).
+- [Indicators panel (a placeholder when this proposal was first reviewed)](../../src/mb_market_data/quote_dashboard.py).
 - [Selected-symbol owned OHLCV worker](../../src/mb_market_data/overlay_ohlcv_worker.py).
 - [OHLCV scheduling and application request policy](../../src/mb_market_data/overlay_ohlcv_schedule.py).
 - [Immutable live acquisition, publication and reader](../../src/mb_market_data/overlay_live_ohlcv.py).

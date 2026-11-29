@@ -1,0 +1,183 @@
+.indicator-panel {
+  margin-top: 0.85rem;
+  padding: 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.indicator-panel h2 {
+  font-size: 1.15rem;
+}
+
+.indicator-heading,
+.indicator-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.indicator-heading p,
+.indicator-empty,
+.indicator-description,
+.indicator-evaluation,
+.indicator-through,
+.indicator-explanation {
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.6;
+}
+
+.indicator-heading p,
+.indicator-evaluation,
+.indicator-empty {
+  margin-top: 0.35rem;
+}
+
+.indicator-mode {
+  color: var(--sea);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  text-align: right;
+}
+
+.indicator-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.indicator-card {
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: var(--surface-raised);
+}
+
+.indicator-card h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.indicator-status {
+  flex-shrink: 0;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+  color: var(--amber);
+  font-size: 0.7rem;
+  font-weight: 650;
+}
+
+.indicator-status-ready {
+  color: var(--sea);
+}
+
+.indicator-value {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin: 1.1rem 0 0.5rem;
+}
+
+.indicator-value strong {
+  font-size: clamp(1.6rem, 3vw, 2.4rem);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+
+.indicator-value span {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.indicator-reason {
+  min-height: 2.7em;
+  margin-top: 0.45rem;
+  color: var(--ink);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.indicator-formula {
+  margin-top: 0.8rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.indicator-inputs,
+.indicator-source-details dl {
+  margin: 0;
+  display: grid;
+  gap: 0.55rem;
+}
+
+.indicator-inputs > div,
+.indicator-source-details dl > div {
+  display: grid;
+  grid-template-columns: minmax(9rem, 0.2fr) minmax(0, 1fr);
+  gap: 1rem;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.indicator-panel dt {
+  color: var(--muted);
+}
+
+.indicator-panel dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.indicator-explanation {
+  margin-top: 0.9rem;
+}
+
+.indicator-source-details {
+  margin-top: 1rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.indicator-source-details summary {
+  cursor: pointer;
+  color: var(--ink);
+}
+
+.indicator-source-details p {
+  margin: 0.65rem 0;
+  line-height: 1.6;
+}
+
+@media (max-width: 1000px) {
+  .indicator-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .indicator-heading {
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .indicator-mode {
+    text-align: left;
+  }
+}
+
+@media (max-width: 600px) {
+  .indicator-inputs > div,
+  .indicator-source-details dl > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.15rem;
+  }
+}

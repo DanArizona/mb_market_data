@@ -17,6 +17,8 @@ from mb_market_data.membership_browser import (
     selected_symbol_details,
 )
 from mb_market_data.observation_overlay import ObservationOverlayData
+from mb_market_data.indicator_view import volume_indicator_children
+from mb_market_data.overlay_indicators import build_volume_indicator_snapshot
 from mb_market_data.observation_overlay_view import (
     CHANNEL_COLORS,
     OverlayPointStyle,
@@ -984,6 +986,7 @@ def create_quote_dashboard(
     live_symbol_selection_sink: Callable[[str], None] | None = None,
     operator_actions: Any | None = None,
     synthetic_operator_demo: bool = False,
+    indicator_session_bounds: tuple[datetime, datetime] | None = None,
 ) -> Any:
     """Create a local interactive dashboard for one replay controller."""
 
@@ -1018,6 +1021,20 @@ def create_quote_dashboard(
     replay = controller.snapshot()
     view = build_quote_dashboard_view(replay.state)
     controls = _control_values(replay)
+    indicator_open, indicator_close = indicator_session_bounds or (None, None)
+
+    def indicator_children(overlay: ObservationOverlayData | None) -> list[Any]:
+        snapshot = (
+            build_volume_indicator_snapshot(
+                overlay,
+                session_open=indicator_open,
+                session_close=indicator_close,
+                live_mode=live_mode,
+                evaluation_time_utc=datetime.now(timezone.utc) if live_mode else None,
+            )
+            if overlay is not None else None
+        )
+        return volume_indicator_children(html, snapshot, live_mode=live_mode)
 
     app = Dash(
         __name__,
@@ -1492,8 +1509,10 @@ def create_quote_dashboard(
                                 className="dashboard-tab",
                                 selected_className="dashboard-tab-selected",
                                 children=[html.Section(
-                                    [html.H2("Indicators"), html.P("Future workspace: indicators and trading signals are not computed in this read-only replay.")],
-                                    className="workspace-placeholder",
+                                    indicator_children(replay.observation_overlay),
+                                    id="indicators-panel",
+                                    className="indicator-panel",
+                                    **{"aria-label": "Volume indicators for the displayed chart symbol"},
                                 )],
                             ),
                             dcc.Tab(
@@ -2250,6 +2269,28 @@ def create_quote_dashboard(
         return f"dashboard-shell theme-{theme}", next_theme
 
     if replay.observation_overlay is not None:
+
+        @app.callback(
+            Output("indicators-panel", "children"),
+            Input(
+                "live-refresh-count" if live_mode else "replay-clock",
+                "data" if live_mode else "children",
+            ),
+            Input("membership-selected-symbol", "data"),
+        )
+        def update_volume_indicators(
+            _clock_or_refresh: Any, selected_symbol: str | None,
+        ) -> Any:
+            overlay = controller.snapshot().observation_overlay
+            if (
+                overlay is not None
+                and set(ctx.triggered_prop_ids) == {"membership-selected-symbol.data"}
+                and selected_symbol != overlay.symbol
+            ):
+                # A rejected search leaves the displayed chart and its
+                # indicators on their last successfully selected symbol.
+                return no_update
+            return indicator_children(overlay)
 
         @app.callback(
             Output("observation-overlay-reference", "data"),
