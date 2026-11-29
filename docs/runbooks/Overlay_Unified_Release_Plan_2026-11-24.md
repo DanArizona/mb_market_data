@@ -893,9 +893,33 @@ unified historical viewer. It performs no provider requests or authentication.
 **Verification:** 241/241 offline workspace tests passed in 4.508 seconds,
 zero failures/errors/skips, Dash 2.18.2 / Plotly 6.5.2, with network and password
 prompts blocked. An independent review ran all 41 new checks successfully.
-Desktop visual verification on MasterBot remains pending; no genuine saved
+Desktop visual verification on MasterBot was pending at this development
+checkpoint; subsequent evidence is recorded below. No genuine saved
 Schwab dataset was present in the development workspace. The exact quote-counter
 regular-session adapter and historical baseline #5 remain subsequent work.
 
 Definitions, limits, and exact MasterBot update and saved-session launch commands
 are in the [volume-indicator contract](../contracts/Volume_Indicators_2026-11-29.md).
+
+### MasterBot result and first indicator desktop demonstration
+
+The operator subsequently reported **241/241 PASS in 7.942 seconds** on Windows
+using `dashing`, Dash 2.18.2 and Plotly 6.5.2, with zero failures/errors/skips and
+no provider calls. A saved November 27 MSFT screenshot then demonstrated the
+Indicators tab on MasterBot: 2,310,071 shares of completed regular-session bar
+volume through 10:25:00 ET, 7,426,194,552 shares outstanding observed at
+12:59:58 ET, and 0.0311% turnover. The OHLCV receipt was 10:25:07 ET.
+
+The displayed ratio matches `100 * 2,310,071 / 7,426,194,552`. Coverage is
+correctly labeled partial: eleven intervals represented versus forty-one
+completed by the 12:59:58 ET evaluation instant, leaving thirty missing trailing
+intervals. The final 12:55-13:00 bar is not complete at that instant. Both
+indicators preserve the same partial status and volume-through time.
+
+The first completed-bar pair is now implemented, offline-verified on MasterBot,
+and demonstrated in the saved-session desktop view. This does not constitute a
+raw-data audit or a new live-update qualification. Example #5 remains next:
+prepare the prior-session cumulative-volume median at matching time boundaries
+after establishing suitable provider-history coverage. The selected-symbol
+MSFT snapshot would be compared with a 10:25 historical denominator, not a
+denominator at the later journal evaluation time.

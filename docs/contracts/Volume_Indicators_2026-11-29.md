@@ -124,7 +124,51 @@ new checks cover the core/adapter, real serialized Dash callbacks, session-plan
 identity and the raw-validated saved-session launcher. A separate review ran
 those 41 checks successfully and found no blocking correctness issue. A local
 browser rendering check could not run because the browser executable was absent
-and its download was unavailable; desktop visual verification remains pending.
+and its download was unavailable. The subsequent MasterBot evidence below
+supplies the saved-session desktop demonstration.
+
+### MasterBot verification and saved-session display — November 29
+
+The operator reported **241/241 PASS in 7.942 seconds**, zero failures/errors/
+skips, using `dashing` with Dash 2.18.2 and Plotly 6.5.2. The verifier reported
+no real provider calls or production changes. Its `desktop_visual_verified`
+flag remained false because that automated suite does not inspect the desktop;
+the operator subsequently supplied separate screenshot evidence.
+
+The screenshot shows the Indicators tab in Historical mode for MSFT on the
+November 27 session:
+
+| Displayed item | Value |
+| --- | --- |
+| Evaluation time | 12:59:58 ET (workspace state 12:59:58.330 ET) |
+| Regular-session bar volume | 2,310,071 shares |
+| Volume through | 10:25:00 ET |
+| OHLCV received | 10:25:07 ET |
+| Shares outstanding | 7,426,194,552 |
+| Shares observed | 12:59:58 ET |
+| Turnover | 0.0311% |
+| Coverage | 11 of 41 completed five-minute intervals; 30 absent trailing intervals |
+| Result quality | Partial data on both cards |
+
+Independent arithmetic from the displayed inputs gives
+`100 * 2,310,071 / 7,426,194,552 = 0.031107062760399...%`, correctly rounded
+to 0.0311%. The interval counts are consistent: 09:30 through 10:25 is eleven
+five-minute intervals, and at 12:59:58 only forty-one intervals have completed.
+The final 12:55-13:00 interval is still incomplete at that replay instant.
+Thus the thirty absent completed intervals correctly propagate partial status
+to both volume and turnover. The older MSFT candle receipt is consistent with
+the known selected-symbol acquisition workflow; the screenshot alone does not
+independently establish why later candles were not collected.
+
+This completes the **saved-session desktop demonstration of the first
+completed-bar indicator pair**. The two cards, formulas, status, coverage and
+timing metadata render legibly. The source-details expander is collapsed in the
+submitted image and is not visually verified there.
+
+This evidence establishes displayed arithmetic and timing consistency, not an
+independent audit of the raw candle sum or shares-outstanding accuracy, complete
+MSFT session coverage, live update qualification, or Schwab quote-counter scope.
+No additional market session is required to proceed to historical baseline #5.
 
 On MasterBot, from the existing experimental checkout:
 
