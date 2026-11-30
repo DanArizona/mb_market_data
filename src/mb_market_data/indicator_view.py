@@ -41,6 +41,7 @@ def _value_text(
 def _result_card(
     html: Any, *, key: str, title: str, description: str, formula: str,
     result: Any, percent: bool = False, multiple: bool = False,
+    through_label: str = "Volume through ",
 ) -> Any:
     return html.Article(
         [
@@ -70,7 +71,7 @@ def _result_card(
                 className="indicator-value",
             ),
             html.P(
-                "Volume through " + _time_text(result.through_utc)
+                through_label + _time_text(result.through_utc)
                 if result.through_utc else "Volume boundary unavailable",
                 id=f"indicator-{key}-through",
                 className="indicator-through",
@@ -81,6 +82,71 @@ def _result_card(
         className="indicator-card",
         **{"aria-label": title, "data-status": result.status},
     )
+
+
+def _quote_receipt(value):
+    if value is None:
+        return "Unavailable"
+    return value.astimezone(ET).isoformat(timespec="milliseconds")
+
+
+def _quote_counter_children(html, snapshot):
+    counter = snapshot.quote_counter
+    if counter is None:
+        return []
+    ref, latest = counter.reference, counter.latest
+    kind = {
+        "provisional_opening": "Provisional opening quote",
+        "first_observation": "First recorded quote (not full-session volume)",
+        "none": "No valid reference",
+    }[counter.reference_kind]
+    return [
+        html.H2("Experimental quote-counter indicators"),
+        html.P("Separate from the completed-candle indicators above. These are quote-counter "
+               "changes, not a verified regular-session candle volume. Relative volume remains "
+               "on the candle basis.", className="indicator-explanation"),
+        html.Div([
+            _result_card(
+                html, key="quote-counter-volume", title="Quote volume since reference",
+                description=kind, formula="Latest quote.totalVolume − reference quote.totalVolume",
+                result=counter.volume, through_label="Quote received ",
+            ),
+            _result_card(
+                html, key="quote-counter-turnover", title="Quote share turnover since reference",
+                description=kind, formula="100 × quote-counter increase / shares outstanding",
+                result=counter.turnover, percent=True, through_label="Quote received ",
+            ),
+        ], className="indicator-cards indicator-quote-cards"),
+        html.Dl([
+            html.Div([html.Dt("Reference kind"), html.Dd(kind, id="indicator-quote-reference-kind")]),
+            html.Div([html.Dt("Reference receipt"), html.Dd(_quote_receipt(ref.received_at_utc) if ref else "Unavailable",
+                                                           id="indicator-quote-reference-received")]),
+            html.Div([html.Dt("Reference counter"), html.Dd(_value_text(ref.value) if ref else "Unavailable",
+                                                           id="indicator-quote-reference-value")]),
+            html.Div([html.Dt("Latest quote receipt"), html.Dd(_quote_receipt(latest.received_at_utc) if latest else "Unavailable",
+                                                              id="indicator-quote-latest-received")]),
+            html.Div([html.Dt("Latest counter"), html.Dd(_value_text(latest.value) if latest else "Unavailable",
+                                                        id="indicator-quote-latest-value")]),
+            html.Div([html.Dt("Valid counter observations"), html.Dd(f"{counter.sample_count:,}; {counter.decrease_count:,} decreases")]),
+        ], className="indicator-inputs"),
+        html.Details([
+            html.Summary("Quote-counter source details"),
+            html.Dl([
+                html.Div([html.Dt("Reference acquisition"), html.Dd(f"{ref.channel}: {ref.acquisition_id}" if ref else "Unavailable")]),
+                html.Div([html.Dt("Reference provider quote time"), html.Dd(_quote_receipt(ref.quote_time_utc) if ref else "Unavailable")]),
+                html.Div([html.Dt("Reference provider trade time"), html.Dd(_quote_receipt(ref.trade_time_utc) if ref else "Unavailable")]),
+                html.Div([html.Dt("Reference regular trade time"), html.Dd(_quote_receipt(ref.regular_trade_time_utc) if ref else "Unavailable")]),
+                html.Div([html.Dt("Latest acquisition"), html.Dd(f"{latest.channel}: {latest.acquisition_id}" if latest else "Unavailable")]),
+                html.Div([html.Dt("Latest acquisition visible"), html.Dd(_quote_receipt(latest.available_at_utc) if latest else "Unavailable")]),
+                html.Div([html.Dt("Latest provider trade time"), html.Dd(_quote_receipt(latest.trade_time_utc) if latest else "Unavailable")]),
+                html.Div([html.Dt("Shares outstanding reference"), html.Dd(_value_text(snapshot.shares_outstanding) + " · " + _time_text(snapshot.shares_observed_at_utc))]),
+                html.Div([html.Dt("Definitions"), html.Dd(
+                    f"{counter.volume.definition_id} v{counter.volume.definition_version}; "
+                    f"{counter.turnover.definition_id} v{counter.turnover.definition_version}"
+                )]),
+            ]),
+        ], className="indicator-source-details"),
+    ]
 
 
 def volume_indicator_children(
@@ -241,4 +307,5 @@ def volume_indicator_children(
             ],
             className="indicator-source-details",
         ),
+        *_quote_counter_children(html, snapshot),
     ]

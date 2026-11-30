@@ -277,6 +277,7 @@ class OverlayQuotePoint:
     detail: str | None
     values: Mapping[str, Any]
     poll_seconds: tuple[int, ...] | None = None
+    response_received_at_utc: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -541,6 +542,7 @@ class ObservationOverlayProjector:
                 detail=observation.detail,
                 values=MappingProxyType(dict(observation.values)),
                 poll_seconds=self.poll_seconds_by_run.get(acquisition.run_id),
+                response_received_at_utc=observation.response_received_at_utc,
             )
         )
 

@@ -71,3 +71,48 @@ Keep the existing #5 candle-based numerator and denominator matched at the
 same completed boundary until an independently compatible high-frequency
 historical basis or explicitly accepted estimation policy exists. This is not
 a proposal to halt the current collection or discard the completed work.
+
+## Opening-reference coverage and experimental implementation
+
+Operator diagnostic (November 30): opening revision 2, Uni/Focus/Hot
+511/43/3; 508 opening symbols have a valid 09:25 selection Q, 511 have
+a valid first-30-second real-time Q. The first observations divide into:
+
+| Classification | Uni | Focus | Hot |
+|---|---:|---:|---:|
+| Same-day preopen provider quote and trade; previous regular trade | 403 | 31 | 2 |
+| Quote or trade timestamp at or after opening | 21 | 3 | 0 |
+| Regular trade at or after opening | 55 | 9 | 1 |
+| Same-day quote, prior-date trade | 32 | 0 | 0 |
+
+MSFT and NVDA are provisional candidates; INTC already had a regular-session
+trade at 09:30:00.034. The operator sent an inquiry to Schwab API support.
+Massive is deferred and not a prerequisite for development.
+
+The next experimental increment adds distinct quote-counter increase and
+quote-counter turnover definitions, version 1, alongside the three unchanged
+candle indicators. They consume existing selected-symbol quote observations
+with actual response receipts and acquisition availability times. The reference
+is the first valid real-time counter received during regular hours among
+observations committed and visible by the evaluation cutoff. The provisional
+opening classification requires receipt within five seconds of the regular
+open, same-day provider quote and trade timestamps strictly before opening,
+and a regular-market trade timestamp strictly before opening. The five-second
+criterion is exploratory, not a guarantee of counter semantics. Other valid
+references are labeled first recorded quote, not full-session volume; this
+includes late admissions. A later committed earlier receipt may refine the
+earliest recorded reference. No 09:25, preopen candle, or extended-volume field
+is substituted. A decrease or conflicting counter at identical receipt time
+withholds the result rather than guessing a reset; unchanged provider trade
+time does not block a new counter. Unavailable latest outcomes retain the last
+valid receipt with Partial status. The turnover uses the visible shares
+outstanding reference, as in the candle pair. Actual receipt and acquisition
+identities are displayed. Candle-based relative volume #5 does not consume the
+quote-counter numerator.
+
+The updated offline verifier expects 320 tests (14 new). MasterBot execution
+and live viewer validation are pending. The application evaluates from quote
+observations already committed; visible updates remain subject to the viewer
+refresh cycle. No worker, scheduler, membership, journal or provider request
+changes, no production merge. A separately timed preopen quote acquisition
+for improved future coverage is a possible later experiment, not implemented.

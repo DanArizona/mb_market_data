@@ -103,9 +103,9 @@ def quote_event(minute: int, *, shares: bool = True) -> QuoteAcquisitionEvent:
             scheduled_at_utc=scheduled, symbol=symbol, ordinal=index, status="quote",
             detail=None, schwab_batch_number=1, request_started_at_utc=scheduled,
             response_received_at_utc=completed,
-            values={"quote_last_price": 10.25, **(
-                {"shares_outstanding": denominator} if shares else {}
-            )},
+            values={"quote_last_price": 10.25, "realtime": 1,
+                    "quote_total_volume": 1000 + (minute - 31) * (100 if symbol == "AAA" else 200),
+                    **({"shares_outstanding": denominator} if shares else {})},
         )
         for index, (symbol, denominator) in enumerate((("AAA", 1_000_000), ("BBB", 500_000)))
     ))
@@ -380,6 +380,21 @@ class TestIndicatorDashboard(unittest.TestCase):
         available = True
         recovered = self.refresh(app, client).get_json()
         self.assertEqual(find_component(recovered, "indicator-relative-volume-value")["children"], "1.50×")
+
+    def test_quote_counter_cards_use_separate_basis_and_follow_selected_symbol(self):
+        controller = make_controller(candles=False)
+        app, client = self.app(controller)
+        tree = self.layout(client)
+        self.assertEqual(find_component(tree, "indicator-quote-counter-volume-value")["children"], "500")
+        self.assertEqual(find_component(tree, "indicator-quote-counter-turnover-value")["children"], "0.05%")
+        self.assertIn("First recorded quote", find_component(tree, "indicator-quote-reference-kind")["children"])
+        self.assertEqual(find_component(tree, "indicator-quote-reference-value")["children"], "1,000")
+        self.assertEqual(find_component(tree, "indicator-volume-value")["children"], "—")
+        self.assertEqual(find_component(tree, "indicator-relative-volume-value")["children"], "—")
+        controller.select_overlay_symbol("BBB")
+        switched = self.refresh(app, client, symbol="BBB", symbol_trigger=True).get_json()
+        self.assertEqual(find_component(switched, "indicator-quote-counter-volume-value")["children"], "1,000")
+        self.assertEqual(find_component(switched, "indicator-quote-counter-turnover-value")["children"], "0.2%")
 
     def test_mismatched_history_does_not_display_another_symbols_median(self):
         _, client = self.app(

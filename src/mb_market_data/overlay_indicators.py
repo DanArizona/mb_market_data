@@ -16,6 +16,7 @@ from .indicator_core import (
 )
 from .history_stats import DEFINITION_VERSION, BaselinePoint, PreparedBaseline
 from .observation_overlay import ET, OHLCV_INTERVAL, ObservationOverlayData
+from .quote_volume_indicators import QuoteCounterSnapshot, build_quote_counter_snapshot
 
 UTC = timezone.utc
 
@@ -43,6 +44,7 @@ class VolumeIndicatorSnapshot:
     relative_volume: IndicatorResult
     baseline: PreparedBaseline | None
     baseline_point: BaselinePoint | None
+    quote_counter: QuoteCounterSnapshot | None = None
 
 
 def _utc(value: datetime) -> datetime:
@@ -166,6 +168,10 @@ def build_volume_indicator_snapshot(
                  f"{cache.source_payload_sha256}" if cache else None)
     policy = "recorded_receipt" if live_mode else "modeled_bar_completion"
     bounds = _session_bounds(overlay.session_date, session_open, session_close)
+    quote_counter = build_quote_counter_snapshot(
+        overlay, bounds=bounds, cutoff=cutoff, shares_outstanding=shares,
+        shares_reason=shares_reason,
+    )
 
     def assemble(*, total=None, preopen=None, through=None, status="unavailable",
                  reason, count=0, expected=0, missing=(), stale=False, omitted=0):
@@ -183,7 +189,7 @@ def build_volume_indicator_snapshot(
             overlay.symbol, overlay.session_date, cutoff, volume, turnover,
             shares, shares_observed, shares_acquisition, source_id, received,
             policy, count, expected, missing, stale, omitted, total, preopen,
-            relative, matched_baseline, baseline_point,
+            relative, matched_baseline, baseline_point, quote_counter,
         )
 
     if bounds is None:

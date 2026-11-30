@@ -39,11 +39,22 @@ RELATIVE_REGULAR_SESSION_VOLUME = IndicatorDefinition(
     (REGULAR_SESSION_VOLUME.definition_id,),
     "Regular-session volume or its matching historical cumulative-volume baseline changes",
 )
+QUOTE_COUNTER_VOLUME = IndicatorDefinition(
+    "quote_counter_volume_since_reference", 1,
+    "Quote-counter volume since reference", "shares", (),
+    "Visible real-time Schwab quote counter or reference changes",
+)
+QUOTE_COUNTER_TURNOVER = IndicatorDefinition(
+    "quote_counter_turnover_since_reference", 1,
+    "Quote-counter share turnover since reference", "percent",
+    (QUOTE_COUNTER_VOLUME.definition_id,),
+    "Quote-counter volume or visible shares-outstanding reference changes",
+)
 INDICATOR_DEFINITIONS: Mapping[str, IndicatorDefinition] = MappingProxyType({
     definition.definition_id: definition
     for definition in (
         REGULAR_SESSION_VOLUME, REGULAR_SESSION_TURNOVER,
-        RELATIVE_REGULAR_SESSION_VOLUME,
+        RELATIVE_REGULAR_SESSION_VOLUME, QUOTE_COUNTER_VOLUME, QUOTE_COUNTER_TURNOVER,
     )
 })
 
@@ -209,3 +220,52 @@ def calculate_relative_regular_session_volume(
         value=volume.value / median_cumulative_volume,
         status=volume.status, reason=reason,
     )
+
+
+def valid_volume_count(value: object) -> int | None:
+    """Accept nonnegative integral counters, not booleans or missing fields."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer() and value >= 0:
+        return int(value)
+    return None
+
+
+def calculate_quote_counter_volume(
+    current: object, reference: object, *, through_utc: datetime | None,
+    status: str, reason: str,
+) -> IndicatorResult:
+    """Subtract compatible quote counters; never substitute a candle volume."""
+    q, q0 = valid_volume_count(current), valid_volume_count(reference)
+    if status in {"waiting", "unavailable"}:
+        return result_for(QUOTE_COUNTER_VOLUME, value=None, status=status,
+                          reason=reason, through_utc=through_utc)
+    if q is None or q0 is None or q < q0:
+        return result_for(QUOTE_COUNTER_VOLUME, value=None, status="unavailable",
+                          reason="Valid nondecreasing quote counters are required.",
+                          through_utc=through_utc)
+    return result_for(QUOTE_COUNTER_VOLUME, value=q-q0, status=status,
+                      reason=reason, through_utc=through_utc)
+
+
+def calculate_quote_counter_turnover(
+    volume: IndicatorResult, shares_outstanding: object, *,
+    shares_reason: str = "Shares outstanding must be a positive whole-share value.",
+) -> IndicatorResult:
+    if (volume.definition_id != QUOTE_COUNTER_VOLUME.definition_id
+            or volume.definition_version != QUOTE_COUNTER_VOLUME.version
+            or volume.unit != "shares"):
+        raise ValueError("Quote turnover requires the registered quote-counter volume result")
+    if volume.value is None or volume.status in {"waiting", "unavailable"}:
+        return result_for(QUOTE_COUNTER_TURNOVER, value=None, status=volume.status,
+                          reason=volume.reason, through_utc=volume.through_utc)
+    shares = valid_share_count(shares_outstanding)
+    value = valid_volume_count(volume.value)
+    if shares is None or value is None:
+        return result_for(QUOTE_COUNTER_TURNOVER, value=None, status="unavailable",
+                          reason=shares_reason if shares is None else "Invalid quote volume.",
+                          through_utc=volume.through_utc)
+    return result_for(QUOTE_COUNTER_TURNOVER, value=100*value/shares,
+                      status=volume.status, reason=volume.reason, through_utc=volume.through_utc)
