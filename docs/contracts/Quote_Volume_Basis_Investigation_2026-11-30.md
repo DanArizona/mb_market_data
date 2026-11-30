@@ -116,3 +116,35 @@ observations already committed; visible updates remain subject to the viewer
 refresh cycle. No worker, scheduler, membership, journal or provider request
 changes, no production merge. A separately timed preopen quote acquisition
 for improved future coverage is a possible later experiment, not implemented.
+
+## MasterBot verification and live MSFT demonstration — November 30, 2026
+
+Implementation checkpoint: `19f76dbd8f6cc6e85fbf03e000c9736b4d40dae5`.
+The operator reported 320/320 offline tests PASS in 9.113s, with zero
+failures, errors, or skips; Dash 2.18.2, Plotly 6.5.2, no real provider calls
+or production changes. The verifier does not establish desktop visual
+qualification; separate operator screenshots supply that evidence.
+
+The viewer alone was restarted, leaving polling running. At 11:18:05 ET,
+MSFT's quote-counter increase was 5,536,353 from the provisional reference
+1,256,240; the candle cache was still through 09:55 ET. By the next
+screenshots it had caught up to 11:20 ET, with 22 of 22 regular-session
+intervals returned, candle volume 4,659,218, candle turnover 0.0627%, and
+candle relative volume 0.95x (30-session median 4,901,024.5).
+
+| Evaluation ET | Latest quote receipt ET | Counter | Counter increase | Quote turnover | Valid observations |
+|---|---|---:|---:|---:|---:|
+| 11:22:08 | 11:22:06.297 | 6912893 | 5656653 | 0.0762% | 3361 |
+| 11:22:28 | 11:22:26.240 | 6923346 | 5667106 | 0.0763% | 3371 |
+| 11:22:48 | 11:22:46.329 | 6932328 | 5676088 | 0.0764% | 3381 |
+
+All five cards Ready in these three screenshots; the candle-based values
+remain unchanged at the 11:20 boundary. Reference receipt 09:30:00.551 ET
+and counter 1,256,240 remain fixed; zero counter decreases. The quote-counter
+increase advances by 19,435 shares between the screenshots, with 20 additional
+valid quote observations. This demonstrates genuine sub-five-minute updating,
+not measurement of every viewer refresh or a guarantee of exact quote latency.
+The counter's scope remains provisional pending Schwab clarification; the
+candle and quote bases have not been reconciled. Live first-observation
+reference cases (e.g. INTC and later admission AKTX) remain to be demonstrated.
+No new collector role, provider request, or production deployment is implied.
