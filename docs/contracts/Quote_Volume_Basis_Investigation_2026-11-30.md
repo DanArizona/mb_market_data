@@ -148,3 +148,32 @@ The counter's scope remains provisional pending Schwab clarification; the
 candle and quote bases have not been reconciled. Live first-observation
 reference cases (e.g. INTC and later admission AKTX) remain to be demonstrated.
 No new collector role, provider request, or production deployment is implied.
+
+## First-observation reference cases — November 30, 2026
+
+The operator supplied two further live screenshots from the 320-test
+implementation. Both quote-counter cards correctly report Partial data and
+"First recorded quote (not full-session volume)", while the original three
+candle cards remain Ready.
+
+| Symbol | Evaluation ET | Reference receipt ET | Reference Q | Latest Q | Increase | Turnover | Observations | Decreases |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| INTC | 11:26:43 | 09:30:00.551 | 3804501 | 34182331 | 30377830 | 0.5715% | 3499 | 0 |
+| AKTX | 11:27:03 | 10:13:00.414 | 3162 | 4649 | 1487 | 0.0639% | 149 | 0 |
+
+INTC's first quote already reflected a regular-session trade, as established
+in the opening diagnostic. AKTX was admitted after the open; its first recorded
+counter is not an opening reference. Both deltas and displayed turnover values
+agree with their displayed inputs. INTC has 26,034,600 candle shares through
+11:25 ET, 23/23 bars and a 0.79x historical comparison. AKTX has 2,862 candle
+shares through 11:25 ET, 3 returned and 20 omitted bars in the acquired range;
+its 30-session median is 6,803.5 and relative volume 0.42x. These are distinct
+volume bases and time intervals, not directly interchangeable totals.
+
+Together with MSFT's sub-five-minute updates, this completes the intended
+initial live demonstration of the separate experimental quote-counter pair.
+No exact regular-session quote volume, provider trade-inclusion semantics,
+full-session polling audit, quote-based historical median, or strategy
+qualification is established. A response from Schwab API support is pending;
+Massive remains deferred. No additional live checks are required for this
+initial increment. No changes to main or running collection are required.
