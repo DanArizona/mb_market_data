@@ -14,7 +14,7 @@ from .indicator_core import (
     calculate_regular_session_volume, calculate_relative_regular_session_volume,
     valid_share_count,
 )
-from .history_stats import BaselinePoint, PreparedBaseline
+from .history_stats import DEFINITION_VERSION, BaselinePoint, PreparedBaseline
 from .observation_overlay import ET, OHLCV_INTERVAL, ObservationOverlayData
 
 UTC = timezone.utc
@@ -37,7 +37,7 @@ class VolumeIndicatorSnapshot:
     expected_bar_count: int
     missing_intervals: tuple[datetime, ...]
     stale_tail: bool
-    internal_gap_count: int
+    omitted_interval_count: int
     total_completed_bar_volume: int | None
     preopen_completed_bar_volume: int | None
     relative_volume: IndicatorResult
@@ -93,7 +93,7 @@ def _shares_reference(overlay, cutoff):
 
 
 def _relative_volume(
-    volume, *, overlay, bounds, baseline, baseline_error, live_mode, cutoff, gaps,
+    volume, *, overlay, bounds, baseline, baseline_error, live_mode, cutoff,
 ):
     """Validate the historical input independently of the current volume pair."""
     point = None
@@ -106,7 +106,7 @@ def _relative_volume(
         if (baseline.symbol != overlay.symbol
                 or baseline.target_session != overlay.session_date
                 or baseline.lookback_sessions != 30
-                or baseline.definition_version != 1
+                or baseline.definition_version != DEFINITION_VERSION
                 or baseline.provider != "Schwab"
                 or baseline.volume_basis != "schwab_price_history_5m_as_returned_v1"
                 or bounds is None
@@ -124,16 +124,15 @@ def _relative_volume(
                 status = "unavailable"
                 reason = (
                     f"Historical coverage at this boundary: {point.contributing_sessions} of "
-                    "30 prior sessions. Missing historical bars are not treated as zero."
+                    "30 prior sessions. Entirely empty or uncaptured sessions remain unknown."
                 )
             else:
                 status = "ready"
-                reason = "Current cumulative volume / median cumulative volume at the same time over 30 prior sessions."
+                reason = "Current cumulative reported volume / median at the same time over 30 prior sessions."
     relative = calculate_relative_regular_session_volume(
         volume, point.median_volume if point is not None else None,
         baseline_through_utc=volume.through_utc if point is not None else None,
         baseline_status=status, baseline_reason=reason,
-        volume_coverage_complete=(gaps == 0),
     )
     return relative, accepted, point
 
@@ -169,7 +168,7 @@ def build_volume_indicator_snapshot(
     bounds = _session_bounds(overlay.session_date, session_open, session_close)
 
     def assemble(*, total=None, preopen=None, through=None, status="unavailable",
-                 reason, count=0, expected=0, missing=(), stale=False, gaps=0):
+                 reason, count=0, expected=0, missing=(), stale=False, omitted=0):
         volume = calculate_regular_session_volume(
             total, preopen, through_utc=through, status=status, reason=reason,
         )
@@ -178,12 +177,12 @@ def build_volume_indicator_snapshot(
         )
         relative, matched_baseline, baseline_point = _relative_volume(
             volume, overlay=overlay, bounds=bounds, baseline=baseline,
-            baseline_error=baseline_error, live_mode=live_mode, cutoff=cutoff, gaps=gaps,
+            baseline_error=baseline_error, live_mode=live_mode, cutoff=cutoff,
         )
         return VolumeIndicatorSnapshot(
             overlay.symbol, overlay.session_date, cutoff, volume, turnover,
             shares, shares_observed, shares_acquisition, source_id, received,
-            policy, count, expected, missing, stale, gaps, total, preopen,
+            policy, count, expected, missing, stale, omitted, total, preopen,
             relative, matched_baseline, baseline_point,
         )
 
@@ -209,7 +208,14 @@ def build_volume_indicator_snapshot(
                         missing=expected_starts, stale=bool(expected_count),
                         reason="The completed-bar dataset had not been received by the evaluation time.")
 
-    eligible = []
+    if _utc(cache.request_start_et) > start:
+        return assemble(reason="The OHLCV request starts after the regular open; cumulative volume is unknown.")
+
+    # Never extend beyond the successful request, its receipt, the evaluation
+    # cutoff, or the actual close. Floor to a fully completed five-minute boundary.
+    supported_end = min(cutoff, stop, received, _utc(cache.request_end_et))
+    supported_count = max(0, (supported_end - start) // OHLCV_INTERVAL)
+    through = start + supported_count * OHLCV_INTERVAL
     seen = set()
     cache_by_start = {bar.start_et: bar for bar in cache.candles}
     for bar in overlay.candles:
@@ -220,35 +226,30 @@ def build_volume_indicator_snapshot(
         seen.add(bar.start_et)
         if cache_by_start.get(bar.start_et) != bar:
             return assemble(reason="Visible bars do not match their source dataset.")
-        end = _utc(bar.end_et)
-        if (end > cutoff or end > stop or end > _utc(cache.request_end_et)
-                or (live_mode and end > received)):
-            continue
-        eligible.append(bar)
-
+    # Use the validated source, not an incomplete replay projection, to decide
+    # whether a candle was actually omitted by the provider. The same explicit
+    # boundary gates every bar, even if the snapshot contains future candles.
+    eligible = tuple(bar for bar in cache.candles if _utc(bar.end_et) <= through
+                     and _utc(bar.end_et) <= supported_end)
     regular = tuple(bar for bar in eligible if _utc(bar.start_et) >= start)
     present = {_utc(bar.start_et) for bar in regular}
     missing = tuple(value for value in expected_starts if value not in present)
+    tail = expected_count - supported_count
     if not regular:
         return assemble(status="waiting", expected=expected_count, missing=missing,
-                        stale=bool(expected_count),
-                        reason="Waiting for the first completed regular-session bar; missing bars are not zero volume.")
+                        stale=bool(tail),
+                        reason="Waiting for the first returned completed regular-session bar; an empty session is not established zero volume.")
 
-    through = max(_utc(bar.end_et) for bar in regular)
-    gaps = sum(value < through - OHLCV_INTERVAL for value in missing)
-    tail = sum(value >= through for value in missing)
-    parts = []
-    if gaps:
-        parts.append(f"{gaps} missing earlier five-minute interval(s)")
+    omitted = supported_count - len(regular)
+    parts = ["Volume from returned completed regular-session bars."]
+    if omitted:
+        parts.append(f"{omitted} omitted five-minute interval(s) within the acquired range contribute no reported volume under the Schwab sparse-bar policy.")
     if tail:
-        parts.append(f"latest {tail} completed five-minute interval(s) not yet available")
-    status = "partial" if missing else "ready"
-    reason = ("Partial bar-volume sum: " + "; ".join(parts) + ". Missing bars are not treated as zero."
-              if missing else "Volume from returned completed regular-session bars.")
+        parts.append(f"Latest {tail} completed five-minute interval(s) are outside the supported acquisition boundary.")
     total = sum(bar.volume for bar in eligible)
     preopen = sum(bar.volume for bar in eligible if _utc(bar.start_et) < start)
     return assemble(
-        total=total, preopen=preopen, through=through, status=status,
-        reason=reason, count=len(regular), expected=expected_count,
-        missing=missing, stale=bool(tail), gaps=gaps,
+        total=total, preopen=preopen, through=through, status="partial" if tail else "ready",
+        reason=" ".join(parts), count=len(regular), expected=expected_count,
+        missing=missing, stale=bool(tail), omitted=omitted,
     )

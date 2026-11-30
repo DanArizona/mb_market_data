@@ -3,8 +3,9 @@
 Preparation is deliberately separate from provider access and dashboard reads.
 SQLite is a small catalog; exact provider responses and normalized histories
 are immutable files beneath the configured market-data root. No method here
-starts a client, authenticates, infers missing candles as zero, or removes a
-symbol's history when it leaves a roster.
+starts a client, authenticates, fabricates candles, or removes a symbol's
+history when it leaves a roster. Definition v2 sums reported volumes in sparse
+nonempty Schwab sessions; fully empty sessions remain unknown.
 """
 from __future__ import annotations
 
@@ -30,7 +31,8 @@ from .observation_overlay_acquisition import (
 UTC = timezone.utc
 PROVIDER = "Schwab"
 VOLUME_BASIS = "schwab_price_history_5m_as_returned_v1"
-DEFINITION_VERSION = 1
+STRICT_DEFINITION_VERSION = 1
+DEFINITION_VERSION = 2
 SCHEMA_VERSION = 1
 
 
@@ -113,6 +115,7 @@ class HistoryRequest:
     lookback_sessions: int = 30
     provider: str = PROVIDER
     volume_basis: str = VOLUME_BASIS
+    definition_version: int = DEFINITION_VERSION
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", _symbol(self.symbol))
@@ -130,16 +133,21 @@ class HistoryRequest:
         if days != tuple(sorted(set(days))) or any(day >= self.target.day for day in days):
             raise HistoryStoreError("Prior sessions must be unique, ordered, and strictly before the target session")
         object.__setattr__(self, "prior_sessions", sessions)
+        if type(self.definition_version) is not int or self.definition_version not in (STRICT_DEFINITION_VERSION, DEFINITION_VERSION):
+            raise HistoryStoreError("Unsupported historical definition version")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "symbol": self.symbol, "target": self.target.to_dict(),
             "prior_sessions": [session.to_dict() for session in self.prior_sessions],
             "calendar_version": self.calendar_version, "lookback_sessions": self.lookback_sessions,
             "provider": self.provider, "volume_basis": self.volume_basis,
-            "definition_version": DEFINITION_VERSION, "frequency_minutes": 5,
+            "definition_version": self.definition_version, "frequency_minutes": 5,
             "short_session_policy": "cumulative_through_min_time_or_actual_close_v1",
         }
+        if self.definition_version == DEFINITION_VERSION:
+            result["missing_interval_policy"] = "schwab_nonempty_session_sum_reported_volume_v2"
+        return result
 
     @property
     def request_key(self) -> str:
@@ -147,13 +155,13 @@ class HistoryRequest:
 
 
 def _request(value: Mapping[str, Any]) -> HistoryRequest:
-    if value.get("definition_version") != DEFINITION_VERSION or value.get("frequency_minutes") != 5:
+    if value.get("definition_version") not in (STRICT_DEFINITION_VERSION, DEFINITION_VERSION) or value.get("frequency_minutes") != 5:
         raise HistoryStoreError("Unsupported history definition or frequency")
     result = HistoryRequest(
         value["symbol"], _session(value["target"]),
         tuple(_session(item) for item in value["prior_sessions"]),
         value["calendar_version"], value["lookback_sessions"],
-        value["provider"], value["volume_basis"],
+        value["provider"], value["volume_basis"], value["definition_version"],
     )
     if result.to_dict() != value:
         raise HistoryStoreError("Unknown or inconsistent historical calculation policy")
@@ -168,15 +176,20 @@ class BaselinePoint:
     expected_sessions: int
     missing_sessions: tuple[date, ...]
     short_sessions: tuple[date, ...]
+    reported_intervals: int | None = None
+    omitted_intervals: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "through_minute": self.through_minute, "median_volume": self.median_volume,
             "contributing_sessions": self.contributing_sessions,
             "expected_sessions": self.expected_sessions,
             "missing_sessions": [str(day) for day in self.missing_sessions],
             "short_sessions": [str(day) for day in self.short_sessions],
         }
+        if self.reported_intervals is not None or self.omitted_intervals is not None:
+            result.update(reported_intervals=self.reported_intervals, omitted_intervals=self.omitted_intervals)
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +237,7 @@ def _baseline(value: Mapping[str, Any]) -> PreparedBaseline:
         item["through_minute"], item["median_volume"], item["contributing_sessions"],
         item["expected_sessions"], tuple(date.fromisoformat(d) for d in item["missing_sessions"]),
         tuple(date.fromisoformat(d) for d in item["short_sessions"]),
+        item.get("reported_intervals"), item.get("omitted_intervals"),
     ) for item in value["points"])
     return PreparedBaseline(
         value["symbol"], date.fromisoformat(value["target_session"]),
@@ -532,6 +546,10 @@ class HistoryStore:
                     if source is None or source["sessions"].get(session.day) != session:
                         missing.append(session)
                         continue
+                    if request.definition_version == DEFINITION_VERSION:
+                        if not any(session.opens_at <= t < session.closes_at for t in source["bars"]):
+                            missing.append(session)
+                        continue
                     start = session.opens_at
                     while start < session.closes_at:
                         if start not in source["bars"]:
@@ -542,49 +560,83 @@ class HistoryStore:
         except sqlite3.Error as error:
             raise HistoryStoreError(f"Cannot inspect historical coverage: {error}") from error
 
+    def session_coverage(self, request: HistoryRequest) -> tuple[tuple[SessionSpec, int | None, int], ...]:
+        """Return retained regular-bar counts; None means no usable source, not an empty day."""
+        if not self.database_path.exists():
+            sources = {}
+        else:
+            with self._connect() as connection:
+                sources, _, _ = self._sources(connection, request)
+        rows = []
+        for session in request.prior_sessions:
+            bars = sources.get(session.day)
+            observed = (None if bars is None else
+                        sum(session.opens_at <= t < session.closes_at for t in bars))
+            rows.append((session, observed, (session.closes_at - session.opens_at) // OHLCV_INTERVAL))
+        return tuple(rows)
+
     @staticmethod
     def _calculate(request: HistoryRequest, sources, fingerprint: str, source_ids: tuple[str, ...], prepared: datetime):
+        sparse = request.definition_version == DEFINITION_VERSION
+        if sparse and (request.provider != PROVIDER or request.volume_basis != VOLUME_BASIS):
+            raise HistoryStoreError("Sparse volume policy is qualified only for the retained Schwab five-minute basis")
         curves = {}
         for session in request.prior_sessions:
             bars = sources.get(session.day)
             current, total, complete = session.opens_at, 0, bars is not None
+            if sparse:
+                # A whole empty day is unknown, even when its source was acquired.
+                # For a nonempty completed day, zero reported volume in omitted
+                # intervals is a provider-specific working assumption.
+                complete = bars is not None and any(
+                    session.opens_at <= t < session.closes_at for t in bars
+                )
             curve = {}
+            observed = expected = 0
             while current < session.closes_at:
                 bar = bars.get(current) if bars is not None else None
-                complete = complete and bar is not None
-                if complete:
+                expected += 1
+                observed += int(bar is not None)
+                if not sparse:
+                    complete = complete and bar is not None
+                if complete and bar is not None:
                     total += bar.volume
                 current += OHLCV_INTERVAL
-                curve[current.hour * 60 + current.minute] = total if complete else None
+                curve[current.hour * 60 + current.minute] = (total if complete else None, observed, expected - observed)
             curves[session.day] = curve
         points = []
         boundary = request.target.opens_at + OHLCV_INTERVAL
         while boundary <= request.target.closes_at:
             values, missing, shortened = [], [], []
+            reported = omitted = 0
             for session in request.prior_sessions:
                 corresponding = datetime.combine(session.day, boundary.timetz(), ET)
                 stop = min(corresponding, session.closes_at)
                 if session.closes_at < corresponding:
                     shortened.append(session.day)
-                total = curves[session.day][stop.hour * 60 + stop.minute]
+                total, observed, absent = curves[session.day][stop.hour * 60 + stop.minute]
                 if total is not None:
                     values.append(total)
+                    reported += observed
+                    omitted += absent
                 else:
                     missing.append(session.day)
             points.append(BaselinePoint(
                 boundary.hour * 60 + boundary.minute,
                 float(statistics.median(values)) if not missing else None,
                 len(values), request.lookback_sessions, tuple(missing), tuple(shortened),
+                reported if sparse else None, omitted if sparse else None,
             ))
             boundary += OHLCV_INTERVAL
         ready = sum(point.median_volume is not None for point in points)
         status = "ready" if ready == len(points) else ("partial" if ready else "unavailable")
         reason = (f"{ready} of {len(points)} time boundaries have all {request.lookback_sessions} prior sessions. "
-                  "Missing historical intervals are not zero volume.")
+                  + ("Omitted intervals in nonempty sessions contribute no reported volume; entirely empty sessions remain unknown."
+                     if sparse else "Missing historical intervals are not zero volume."))
         return PreparedBaseline(
             request.symbol, request.target.day, request.lookback_sessions, request.provider,
             request.volume_basis, _utc(request.target.opens_at), _utc(request.target.closes_at),
-            request.calendar_version, DEFINITION_VERSION, _utc(prepared), fingerprint, source_ids,
+            request.calendar_version, request.definition_version, _utc(prepared), fingerprint, source_ids,
             request.request_key, status, reason, tuple(points),
         )
 
@@ -612,7 +664,7 @@ class HistoryStore:
                     "INSERT OR IGNORE INTO baselines(request_key,symbol,target_session,lookback_sessions,provider,volume_basis,"
                     "definition_version,source_fingerprint,prepared_at_utc,payload_json,payload_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                     (request.request_key, request.symbol, str(request.target.day), request.lookback_sessions,
-                     request.provider, request.volume_basis, DEFINITION_VERSION, fingerprint, _stamp(prepared), payload,
+                     request.provider, request.volume_basis, request.definition_version, fingerprint, _stamp(prepared), payload,
                      _hash(payload.encode("utf-8"))),
                 )
                 saved = connection.execute(
@@ -650,7 +702,7 @@ class HistoryStore:
                     or result.symbol != request.symbol or result.target_session != request.target.day
                     or result.lookback_sessions != request.lookback_sessions
                     or result.provider != request.provider or result.volume_basis != request.volume_basis
-                    or result.definition_version != DEFINITION_VERSION
+                    or result.definition_version != request.definition_version
                     or result.target_open_utc != _utc(request.target.opens_at)
                     or result.target_close_utc != _utc(request.target.closes_at)):
                 raise HistoryStoreError("Saved baseline identity is inconsistent")
@@ -667,6 +719,17 @@ class HistoryStore:
                         or not set(point.missing_sessions).issubset(prior_days)
                         or not set(point.short_sessions).issubset(prior_days)):
                     raise HistoryStoreError("Saved reference has inconsistent session coverage")
+                if request.definition_version == DEFINITION_VERSION:
+                    expected_intervals = sum(
+                        min(point.through_minute - 570, (s.closes_at - s.opens_at) // timedelta(minutes=1)) // 5
+                        for s in request.prior_sessions if s.day not in point.missing_sessions
+                    )
+                    if (type(point.reported_intervals) is not int or type(point.omitted_intervals) is not int
+                            or min(point.reported_intervals, point.omitted_intervals) < 0
+                            or point.reported_intervals + point.omitted_intervals != expected_intervals):
+                        raise HistoryStoreError("Saved reference has inconsistent sparse interval coverage")
+                elif point.reported_intervals is not None or point.omitted_intervals is not None:
+                    raise HistoryStoreError("Strict reference unexpectedly contains sparse interval counts")
                 if point.missing_sessions:
                     valid_median = point.median_volume is None
                 else:
@@ -688,6 +751,7 @@ class HistoryStore:
     def lookup(
         self, symbol: str, target_session: date, *, lookback_sessions: int = 30,
         provider: str = PROVIDER, volume_basis: str = VOLUME_BASIS,
+        definition_version: int = DEFINITION_VERSION,
     ) -> PreparedBaseline | None:
         """Read exactly one dated feature; never replace it with another date.
 
@@ -702,7 +766,7 @@ class HistoryStore:
                 row = connection.execute(
                     "SELECT payload_json,payload_sha256 FROM baselines WHERE symbol=? AND target_session=? AND lookback_sessions=? "
                     "AND provider=? AND volume_basis=? AND definition_version=? ORDER BY id DESC LIMIT 1",
-                    (symbol, str(target_session), lookback_sessions, provider, volume_basis, DEFINITION_VERSION),
+                    (symbol, str(target_session), lookback_sessions, provider, volume_basis, definition_version),
                 ).fetchone()
                 if row is None:
                     return None
@@ -712,7 +776,7 @@ class HistoryStore:
                 request = _request(payload["request"])
                 if (request.symbol != symbol or request.target.day != target_session
                         or request.lookback_sessions != lookback_sessions or request.provider != provider
-                        or request.volume_basis != volume_basis):
+                        or request.volume_basis != volume_basis or request.definition_version != definition_version):
                     raise HistoryStoreError("Catalog lookup does not match its saved request")
                 _, fingerprint, _ = self._sources(connection, request)
                 if payload["baseline"]["source_fingerprint"] != fingerprint:

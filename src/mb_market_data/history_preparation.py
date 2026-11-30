@@ -264,11 +264,17 @@ def prepare_volume_history(
                                 )
                                 row.update(acquisition="saved", source_id=source_id, bars_received=len(bars))
                 baseline = store.prepare(request, prepared_at_utc=_aware_utc(now_factory()))
+                coverage = store.session_coverage(request)
                 row.update(
                     status=baseline.status, reason=baseline.reason,
+                    definition_version=baseline.definition_version,
                     available_boundaries=sum(point.median_volume is not None for point in baseline.points),
                     expected_boundaries=len(baseline.points),
-                    missing_history_sessions=[str(session.day) for session in store.missing_sessions(request)],
+                    missing_history_sessions=[str(day) for day in baseline.points[-1].missing_sessions],
+                    sparse_history_sessions=[str(s.day) for s, n, expected in coverage if n is not None and 0 < n < expected],
+                    empty_history_sessions=[str(s.day) for s, n, _ in coverage if n == 0],
+                    no_source_history_sessions=[str(s.day) for s, n, _ in coverage if n is None],
+                    returned_regular_bars=sum(n or 0 for _, n, _ in coverage),
                 )
             except Exception as error:
                 row.update(status="error", reason=f"{type(error).__name__}: {error}")

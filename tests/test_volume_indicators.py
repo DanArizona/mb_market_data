@@ -43,11 +43,12 @@ def quote(hour, minute, shares=MISSING, *, second=0, identifier=None, day=DAY,
 
 
 def overlay(bars=None, *, cutoff=None, quotes=None, received=None, symbol="TEST",
-            day=DAY, raw_hash="a" * 64):
+            day=DAY, raw_hash="a" * 64, requested_until=None, requested_from=None):
     bars = tuple(bars if bars is not None else (bar(9, 30, day=day, symbol=symbol),))
     cache = ObservationOverlayOHLCVCache(
         symbol, day, "Schwab", "schwabdev.Client.price_history",
-        received or at(16, 5, day=day), at(0, 0, day=day), at(20, 0, day=day),
+        received or at(16, 5, day=day), requested_from or at(0, 0, day=day),
+        requested_until or max((b.end_et for b in bars), default=at(9, 35, day=day)),
         raw_hash, tuple(sorted(bars, key=lambda item: item.start_et)),
     )
     return ObservationOverlayData(
@@ -70,7 +71,7 @@ class TestVolumeIndicatorCore(unittest.TestCase):
         self.assertEqual(volume.value, 300)
         self.assertEqual(turnover.value, 30)
         self.assertEqual(turnover.dependencies, (volume.definition_id,))
-        self.assertEqual(INDICATOR_DEFINITIONS[turnover.definition_id].version, 1)
+        self.assertEqual(INDICATOR_DEFINITIONS[turnover.definition_id].version, 2)
         self.assertEqual(volume.unit, "shares")
         self.assertEqual(turnover.unit, "percent")
 
@@ -92,7 +93,7 @@ class TestVolumeIndicatorCore(unittest.TestCase):
         with self.assertRaises(ValueError):
             calculate_regular_session_turnover(replace(volume, definition_id="other"), 1000)
         with self.assertRaises(ValueError):
-            calculate_regular_session_turnover(replace(volume, definition_version=2), 1000)
+            calculate_regular_session_turnover(replace(volume, definition_version=1), 1000)
 
     def test_missing_dependency_and_partial_quality_propagate(self):
         missing = calculate_regular_session_volume(
@@ -160,12 +161,13 @@ class TestVolumeIndicatorAdapter(unittest.TestCase):
         self.assertEqual(result.cutoff_utc, at(9, 35).astimezone(UTC))
         self.assertEqual(result.volume.value, 100)
 
-    def test_missing_opening_and_middle_bars_are_partial(self):
+    def test_missing_opening_and_middle_bars_are_sparse_reported_volume(self):
         result = evaluate(overlay([bar(9, 35, 20), bar(9, 45, 40)], cutoff=at(9, 50)))
         self.assertEqual(result.volume.value, 60)
-        self.assertEqual(result.volume.status, "partial")
-        self.assertEqual(result.turnover.status, "partial")
-        self.assertEqual(result.internal_gap_count, 2)
+        self.assertEqual(result.volume.status, "ready")
+        self.assertEqual(result.turnover.status, "ready")
+        self.assertEqual(result.omitted_interval_count, 2)
+        self.assertIn("no reported volume", result.volume.reason)
         self.assertFalse(result.stale_tail)
         self.assertEqual(result.missing_intervals,
                          (at(9, 30).astimezone(UTC), at(9, 40).astimezone(UTC)))
@@ -174,10 +176,10 @@ class TestVolumeIndicatorAdapter(unittest.TestCase):
         source = overlay([bar(9, 30, 100), bar(9, 40, 300)], cutoff=at(9, 55))
         result = evaluate(source)
         self.assertEqual(result.volume.value, 400)
-        self.assertEqual(result.internal_gap_count, 1)
+        self.assertEqual(result.omitted_interval_count, 1)
         self.assertTrue(result.stale_tail)
         self.assertEqual(len(result.missing_intervals), 3)
-        self.assertIn("latest 2 completed", result.volume.reason)
+        self.assertIn("Latest 2 completed", result.volume.reason)
 
     def test_live_evaluation_clock_detects_tail_even_without_a_new_quote(self):
         source = overlay(cutoff=at(9, 35), received=at(9, 35))
@@ -192,6 +194,30 @@ class TestVolumeIndicatorAdapter(unittest.TestCase):
         self.assertIsNone(result.volume.value)
         self.assertEqual(result.volume.status, "waiting")
         self.assertEqual(result.expected_bar_count, 1)
+
+    def test_omitted_trailing_bars_inside_request_are_supported_not_stale(self):
+        source = overlay([bar(9, 30, 100)], cutoff=at(9, 50),
+                         requested_until=at(9, 45, 12), received=at(9, 45, 15))
+        result = evaluate(source, live_mode=True, evaluation_time_utc=at(9, 50))
+        self.assertEqual(result.volume.value, 100)
+        self.assertEqual(result.volume.through_utc, at(9, 45).astimezone(UTC))
+        self.assertEqual(result.omitted_interval_count, 2)
+        self.assertEqual(result.volume.status, "partial")
+        self.assertTrue(result.stale_tail)
+        historical = evaluate(source)
+        self.assertEqual(historical.volume.through_utc, result.volume.through_utc)
+
+    def test_replay_before_first_returned_regular_bar_waits(self):
+        source = overlay([bar(9, 40, 100)], cutoff=at(9, 35),
+                         requested_until=at(9, 45))
+        self.assertIsNone(evaluate(source).volume.value)
+        self.assertEqual(evaluate(source).volume.status, "waiting")
+        self.assertEqual(evaluate(replace(source, replay_time_utc=at(9, 45))).volume.value, 100)
+
+    def test_unrequested_opening_cannot_be_counted_as_zero(self):
+        source = overlay([bar(9, 35, 100)], cutoff=at(9, 40), requested_from=at(9, 35))
+        self.assertEqual(evaluate(source).volume.status, "unavailable")
+        self.assertIsNone(evaluate(source).volume.value)
 
     def test_actual_zero_volume_bar_is_a_valid_zero(self):
         result = evaluate(overlay([bar(9, 30, 0)]))

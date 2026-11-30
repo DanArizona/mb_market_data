@@ -176,18 +176,33 @@ class TestHistoryPreparation(unittest.TestCase):
 
     def test_known_gaps_do_not_starve_later_symbols_on_bounded_rerun(self):
         incomplete = payload("AAA")
-        incomplete["candles"].pop(1)
+        incomplete["candles"] = incomplete["candles"][:2]
         first_client = Client({"AAA": Response(incomplete)})
         first = self.run_preparation(("AAA", "BBB"), fetch_missing=True,
                                      client_factory=lambda: first_client, max_requests=1)
-        self.assertEqual(first["rows"][0]["status"], "partial")
+        self.assertEqual(first["rows"][0]["status"], "unavailable")
         next_client = Client()
         second = self.run_preparation(("AAA", "BBB"), fetch_missing=True,
                                       client_factory=lambda: next_client, max_requests=1)
         self.assertEqual([symbol for symbol, _ in next_client.calls], ["BBB"])
         self.assertEqual(second["rows"][0]["acquisition"], "known_coverage_gaps")
-        self.assertEqual(second["rows"][0]["status"], "partial")
+        self.assertEqual(second["rows"][0]["status"], "unavailable")
         self.assertEqual(second["rows"][1]["status"], "ready")
+        self.assertEqual(second["rows"][0]["empty_history_sessions"], [str(DAY2)])
+        self.assertEqual(second["rows"][0]["sparse_history_sessions"], [])
+
+    def test_sparse_history_is_prepared_and_reused_without_provider_refresh(self):
+        data = payload("AAA")
+        data["candles"].pop(1)
+        first = self.run_preparation(fetch_missing=True, client_factory=lambda: Client({"AAA": Response(data)}))
+        self.assertEqual(first["result"], "READY")
+        self.assertEqual(first["rows"][0]["sparse_history_sessions"], [str(DAY1)])
+        self.assertEqual(first["rows"][0]["missing_history_sessions"], [])
+        factory = Mock(side_effect=AssertionError("must reuse retained sparse history"))
+        second = self.run_preparation(fetch_missing=True, client_factory=factory)
+        self.assertEqual(second["result"], "READY")
+        self.assertEqual(second["application_price_history_attempts"], 0)
+        factory.assert_not_called()
 
     def test_request_failure_is_not_retried_and_batch_continues(self):
         client = Client({"AAA": TimeoutError("private transport detail")})

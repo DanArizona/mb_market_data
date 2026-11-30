@@ -103,14 +103,15 @@ def volume_indicator_children(
     )
     coverage = (
         f"{snapshot.regular_bar_count:,} of {snapshot.expected_bar_count:,} "
-        "completed five-minute intervals represented"
+        "completed five-minute intervals returned"
     )
-    if snapshot.missing_intervals:
-        coverage += f" · {len(snapshot.missing_intervals):,} interval(s) unavailable"
-    if snapshot.internal_gap_count:
-        coverage += f" · {snapshot.internal_gap_count:,} internal gap(s)"
+    if snapshot.omitted_interval_count:
+        coverage += (f" · {snapshot.omitted_interval_count:,} omitted within acquired range "
+                     "(no reported volume)")
     if snapshot.stale_tail:
         coverage += " · latest expected interval not yet available"
+    if snapshot.volume.value is None and snapshot.missing_intervals:
+        coverage += " · no established cumulative total"
     shares = _value_text(snapshot.shares_outstanding)
     source = snapshot.source_id or "No matching OHLCV source"
     baseline = snapshot.baseline
@@ -121,12 +122,15 @@ def volume_indicator_children(
     )
     baseline_coverage = (
         f"{point.contributing_sessions} of {point.expected_sessions} prior sessions "
-        f"complete through {matched_time}"
+        f"support the boundary {matched_time}"
         if point is not None else
         "No matching time boundary is available in prepared history."
         if baseline is not None else
         "No usable prepared history for this symbol and session."
     )
+    if point is not None and point.omitted_intervals is not None:
+        baseline_coverage += (f" · {point.reported_intervals:,} returned and "
+                              f"{point.omitted_intervals:,} omitted intervals across contributing sessions")
     median = (
         f"{_value_text(point.median_volume)} shares · through {matched_time}"
         if point is not None and point.median_volume is not None else "Unavailable"
@@ -137,6 +141,7 @@ def volume_indicator_children(
             ("History target session", str(baseline.target_session)),
             ("History provider", baseline.provider),
             ("History volume basis", baseline.volume_basis),
+            ("History definition", f"v{baseline.definition_version}"),
             ("History prepared", _time_text(baseline.prepared_at_utc)),
             ("History fingerprint", baseline.source_fingerprint),
             ("History request", baseline.request_key),
@@ -199,8 +204,10 @@ def volume_indicator_children(
             className="indicator-inputs",
         ),
         html.P(
-            "Volume advances when another completed five-minute interval is available. "
-            "Partial values count only represented intervals. Shares outstanding is the "
+            "Volume advances through the supported completed-interval boundary. "
+            "Omitted intervals within acquired nonempty Schwab sessions contribute no reported volume; "
+            "entirely empty sessions remain unknown. Partial values stop at the acquired boundary. "
+            "Shares outstanding is the "
             "turnover denominator; this percentage does not measure distinct owners or the freely traded float. "
             "Relative volume compares cumulative totals through the same clock time. "
             "A historical shortened session stops accumulating at its actual close.",
@@ -212,8 +219,9 @@ def volume_indicator_children(
                 html.P(
                     "Live calculations use received, completed OHLCV and available quote inputs."
                     if live_mode else
-                    "Historical calculations admit each bar at its completion boundary. "
-                    "A cache obtained later can supply that historical bar; this does not "
+                    "Historical calculations admit each bar at its completion boundary, "
+                    "limited by the saved request and receipt. A cache obtained later can supply "
+                    "that historical bar; this does not "
                     "reconstruct when MasterBot originally received it. Later-downloaded provider "
                     "history may also include revisions that were not known during the replayed session."
                 ),

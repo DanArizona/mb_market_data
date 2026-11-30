@@ -38,7 +38,7 @@ class TestRelativeVolumeCore(unittest.TestCase):
         volume = calculate_regular_session_volume(100, 0, through_utc=at(9, 35))
         with self.assertRaises(ValueError):
             calculate_relative_regular_session_volume(
-                replace(volume, definition_version=2), 100,
+                replace(volume, definition_version=1), 100,
                 baseline_through_utc=at(9, 35),
             )
         mismatch = calculate_relative_regular_session_volume(
@@ -59,13 +59,14 @@ class TestRelativeVolumeCore(unittest.TestCase):
 
 
 class TestRelativeVolumeAdapter(unittest.TestCase):
-    def test_internal_gap_disables_ratio_but_tail_allows_earlier_comparison(self):
+    def test_sparse_internal_interval_allows_ratio_but_tail_limits_boundary(self):
         gapped = evaluate(
             overlay([bar(9, 35, 100)], cutoff=at(9, 40)), baseline=reference(),
         )
         self.assertEqual(gapped.volume.value, 100)
-        self.assertIsNone(gapped.relative_volume.value)
-        self.assertIn("missing earlier", gapped.relative_volume.reason)
+        self.assertEqual(gapped.relative_volume.value, 0.5)
+        self.assertEqual(gapped.relative_volume.status, "ready")
+        self.assertIn("no reported volume", gapped.relative_volume.reason)
         tail = evaluate(
             overlay([bar(9, 30, 100)], cutoff=at(9, 45)), baseline=reference(),
         )
@@ -77,7 +78,7 @@ class TestRelativeVolumeAdapter(unittest.TestCase):
         cases = (
             {"symbol": "OTHER"},
             {"target_session": reference().target_session - timedelta(days=1)},
-            {"lookback_sessions": 29}, {"definition_version": 2},
+            {"lookback_sessions": 29}, {"definition_version": 1},
             {"provider": "Another provider"}, {"volume_basis": "daily_total"},
             {"target_close_utc": at(16, 0)},
         )

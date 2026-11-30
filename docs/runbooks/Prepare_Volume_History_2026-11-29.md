@@ -1,5 +1,7 @@
 # MasterBot: prepare historical volume references
 
+**Version-2 update (November 29):** The strict missing-candle rules and original verification evidence below describe version 1. The active sparse-volume policy is documented in [Sparse Volume Coverage Investigation](../contracts/Sparse_Volume_Coverage_Investigation_2026-11-29.md). Definition v2 sums reported volume in nonempty acquired Schwab sessions, excludes entirely empty sessions, and stops the current numerator at the supported completed request/receipt boundary. Reprepare old references locally; v1 records and raw sources are retained. The updated workspace suite expects 306 tests.
+
 **Date:** November 29, 2026
 
 **Purpose:** Populate the shared history store and supply indicator #5 with

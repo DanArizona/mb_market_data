@@ -58,7 +58,7 @@ def history_baseline(
         symbol=symbol, target_session=DAY, lookback_sessions=30,
         provider="Schwab", volume_basis="schwab_price_history_5m_as_returned_v1",
         target_open_utc=BOUNDS[0], target_close_utc=BOUNDS[1],
-        calendar_version="synthetic dashboard fixture", definition_version=1,
+        calendar_version="synthetic dashboard fixture", definition_version=2,
         prepared_at_utc=at(9, 0), source_fingerprint="c" * 64,
         source_ids=("b" * 64,), request_key="d" * 64,
         status="partial" if missing_second else "ready",
@@ -277,15 +277,15 @@ class TestIndicatorDashboard(unittest.TestCase):
         self.assertEqual(find_component(tree, "indicator-volume-status")["children"], "Waiting")
         self.assertEqual(find_component(tree, "indicator-shares-outstanding")["children"], "1,000,000")
 
-    def test_incomplete_coverage_is_visible_on_both_composed_outputs(self):
+    def test_sparse_coverage_is_visible_on_both_composed_outputs(self):
         controller = make_controller(gap=True)
         controller.seek(at(9, 45))
         _, client = self.app(controller)
         tree = self.layout(client)
-        self.assertEqual(find_component(tree, "indicator-volume-status")["children"], "Partial data")
-        self.assertEqual(find_component(tree, "indicator-turnover-status")["children"], "Partial data")
+        self.assertEqual(find_component(tree, "indicator-volume-status")["children"], "Ready")
+        self.assertEqual(find_component(tree, "indicator-turnover-status")["children"], "Ready")
         self.assertIn("2 of 3", find_component(tree, "indicator-coverage")["children"])
-        self.assertIn("1 internal gap", find_component(tree, "indicator-coverage")["children"])
+        self.assertIn("1 omitted within acquired range", find_component(tree, "indicator-coverage")["children"])
         self.assertNotIn("latest expected interval", find_component(tree, "indicator-coverage")["children"])
 
     def test_live_refresh_uses_new_received_cache_and_explicit_evaluation_time(self):

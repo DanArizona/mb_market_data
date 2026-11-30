@@ -23,18 +23,18 @@ class IndicatorDefinition:
 
 
 REGULAR_SESSION_VOLUME = IndicatorDefinition(
-    "regular_session_volume", 1,
+    "regular_session_volume", 2,
     "Regular-session volume — completed 5-minute bars", "shares", (),
     "Completed-bar dataset, session bounds, or evaluation cutoff changes",
 )
 REGULAR_SESSION_TURNOVER = IndicatorDefinition(
-    "regular_session_turnover_percent", 1,
+    "regular_session_turnover_percent", 2,
     "Regular-session share turnover", "percent",
     (REGULAR_SESSION_VOLUME.definition_id,),
     "Regular-session volume or visible shares-outstanding reference changes",
 )
 RELATIVE_REGULAR_SESSION_VOLUME = IndicatorDefinition(
-    "relative_regular_session_volume", 1,
+    "relative_regular_session_volume", 2,
     "Relative regular-session volume", "multiple",
     (REGULAR_SESSION_VOLUME.definition_id,),
     "Regular-session volume or its matching historical cumulative-volume baseline changes",
@@ -151,7 +151,7 @@ def calculate_regular_session_turnover(
     return result_for(
         REGULAR_SESSION_TURNOVER, value=100 * volume.value / shares,
         status=volume.status,
-        reason=("100 × regular-session bar volume / shares outstanding."
+        reason=("100 × regular-session bar volume / shares outstanding. " + volume.reason
                 if volume.status == "ready" else volume.reason),
         through_utc=volume.through_utc,
     )
@@ -202,9 +202,9 @@ def calculate_relative_regular_session_volume(
     if (isinstance(volume.value, bool) or not isinstance(volume.value, int)
             or volume.value < 0):
         return result(reason="Current cumulative volume must be a nonnegative integer.")
-    reason = baseline_reason
+    reason = baseline_reason + " " + volume.reason
     if volume.status == "partial":
-        reason = "Comparison uses the displayed earlier volume boundary. " + volume.reason
+        reason = "Comparison uses the displayed earlier volume boundary. " + reason
     return result(
         value=volume.value / median_cumulative_volume,
         status=volume.status, reason=reason,

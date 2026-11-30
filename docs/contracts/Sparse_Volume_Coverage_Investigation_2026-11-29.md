@@ -1,6 +1,6 @@
 # Sparse volume coverage investigation
 
-**Operator date:** November 29, 2026 (Central Time). **Status:** evidence recorded; proposed calculation policy, not implemented.
+**Operator date:** November 29, 2026 (Central Time). **Status:** evidence recorded; version-2 implementation below, MasterBot verification pending.
 
 ## Retained Hot pilot
 
@@ -28,7 +28,7 @@ Three application-level one-minute-history attempts, November 27 regular session
 
 No five-minute-absent interval contained positive one-minute volume. The ZYN 12:05–12:10 interval lay wholly within the Nasdaq-reported 12:04:43.823–12:14:44 halt and was absent at both resolutions. These results support a working sparse-bar interpretation, not proof of completeness for all securities, days, or providers.
 
-## Proposed policy
+## Version-2 calculation policy
 
 - For a successfully acquired and validated completed historical session with at least one regular-session bar, compute cumulative **reported** volume by summing returned bars through the boundary. Omitted intervals contribute no reported volume. This is a documented provider-specific working assumption, not an assertion of independently proven zero trades. Preserve observed/omitted interval counts.
 - An entirely empty session remains unknown, not automatically a zero-volume day. A shorter effective history, minimum acceptable sample size, and whether to include confirmed zero-trade full sessions are separate decisions.
@@ -37,4 +37,4 @@ No five-minute-absent interval contained positive one-minute volume. The ZYN 12:
 - Initially retain the 30-prior-session requirement and same-time/actual-short-close alignment. Consider a separately configured minimum number of usable sessions rather than silently calling a smaller sample a 30-session median.
 - Do not block Hot admission, quote collection, or chart operation on unavailable historical statistics.
 
-No change to calculation code, data, or production deployment is made by this record. No further provider diagnostic is required before implementing and testing this bounded policy. SDK transport attempts were not measured.
+Version 2 is implemented on the experimental branch. Request identity includes the missing-interval policy; v1 records remain distinct and can still be decoded or explicitly looked up. Source volume basis and raw history are unchanged. Historical points record returned and omitted interval counts over contributing sessions. Preparation reports sparse, empty and no-source dates independently. The viewer explicitly labels omitted intervals as no reported volume and retains the partial status for stale tails. The 30-session requirement and zero-median guard remain. The strict live cache replacement rule is unchanged; no changes to polling, membership or production deployment. MasterBot offline verification and genuine local repreparation are pending. No further provider diagnostic is required. SDK transport attempts were not measured.

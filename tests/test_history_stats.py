@@ -89,14 +89,15 @@ class TestHistoryStats(unittest.TestCase):
         self.assertEqual(baseline.point_at(at(DAY, 9, 40)), baseline.points[1])
 
     def test_missing_bar_invalidates_that_and_later_boundaries_not_earlier(self):
+        strict = replace(self.request, definition_version=1)
         self.ingest(volumes=((10, 20), (30,), (50, 60)))
-        baseline = self.prepare()
+        baseline = self.prepare(strict)
         self.assertEqual(baseline.status, "partial")
         self.assertEqual(baseline.points[0].median_volume, 30)
         self.assertIsNone(baseline.points[1].median_volume)
         self.assertEqual(baseline.points[1].contributing_sessions, 2)
         self.assertEqual(baseline.points[1].missing_sessions, (date(2026, 11, 24),))
-        self.assertEqual(self.store.missing_sessions(self.request), (self.request.prior_sessions[1],))
+        self.assertEqual(self.store.missing_sessions(strict), (strict.prior_sessions[1],))
         self.assertEqual(self.store.unacquired_sessions(self.request), ())
 
     def test_empty_return_is_captured_but_never_a_zero_day(self):
@@ -160,14 +161,48 @@ class TestHistoryStats(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM baselines").fetchone()[0], 2)
         self.assertNotEqual(original_source, replacement_source)
 
-    def test_later_partial_source_supersedes_old_complete_source(self):
+    def test_later_sparse_source_supersedes_old_complete_source(self):
         self.ingest()
         self.prepare()
         self.ingest(volumes=((10,), (20,), (30,)), received=RECEIVED + timedelta(seconds=20))
         revised = self.prepare()
         self.assertEqual(revised.points[0].median_volume, 20)
-        self.assertIsNone(revised.points[1].median_volume)
-        self.assertEqual(revised.status, "partial")
+        self.assertEqual(revised.points[1].median_volume, 20)
+        self.assertEqual(revised.status, "ready")
+        self.assertEqual(revised.points[1].omitted_intervals, 3)
+
+    def test_sparse_open_and_tail_preserve_strict_generation_and_raw_source(self):
+        specs = self.request.prior_sessions
+        bars = (bars_for(specs[0], (10, 20))[1],
+                *bars_for(specs[1], (30,)),
+                *bars_for(specs[2], (50, 60)))
+        source_id = self.ingest(bars=bars)
+        strict = replace(self.request, definition_version=1)
+        old = self.prepare(strict)
+        self.assertEqual(old.status, "unavailable")
+        self.assertIsNone(self.store.lookup("TEST", DAY, lookback_sessions=3))
+        new = self.prepare()
+        self.assertEqual(new.definition_version, 2)
+        self.assertNotEqual(new.request_key, old.request_key)
+        self.assertEqual(new.source_ids, (source_id,))
+        self.assertEqual([p.median_volume for p in new.points], [30, 30])
+        self.assertEqual([(p.reported_intervals, p.omitted_intervals) for p in new.points], [(2, 1), (4, 2)])
+        self.assertEqual(self.store.missing_sessions(self.request), ())
+        self.assertEqual(self.store.lookup("TEST", DAY, lookback_sessions=3), new)
+        self.assertEqual(self.store.lookup("TEST", DAY, lookback_sessions=3, definition_version=1), old)
+        with closing(sqlite3.connect(self.store.database_path)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM baselines").fetchone()[0], 2)
+
+    def test_one_empty_session_is_unknown_not_a_zero_day(self):
+        self.ingest(volumes=((10,), (), (30,)))
+        baseline = self.prepare()
+        self.assertEqual(baseline.status, "unavailable")
+        self.assertEqual(self.store.missing_sessions(self.request), (self.request.prior_sessions[1],))
+        self.assertEqual(self.store.unacquired_sessions(self.request), ())
+        self.assertEqual([p.contributing_sessions for p in baseline.points], [2, 2])
+        self.assertTrue(all(p.median_volume is None for p in baseline.points))
+        self.assertEqual(baseline.points[-1].omitted_intervals, 2)
 
     def test_older_receipt_import_does_not_supersede_newer_history(self):
         latest_source = self.ingest(received=RECEIVED + timedelta(seconds=10))
