@@ -1,6 +1,6 @@
 # Sparse volume coverage investigation
 
-**Operator date:** November 29, 2026 (Central Time). **Status:** evidence recorded; version-2 implementation below, MasterBot verification pending.
+**Operator date:** November 29, 2026 (Central Time). **Status:** evidence recorded; version-2 offline verification and Hot local repreparation PASS; live and desktop visual qualification pending.
 
 ## Retained Hot pilot
 
@@ -37,4 +37,33 @@ No five-minute-absent interval contained positive one-minute volume. The ZYN 12:
 - Initially retain the 30-prior-session requirement and same-time/actual-short-close alignment. Consider a separately configured minimum number of usable sessions rather than silently calling a smaller sample a 30-session median.
 - Do not block Hot admission, quote collection, or chart operation on unavailable historical statistics.
 
-Version 2 is implemented on the experimental branch. Request identity includes the missing-interval policy; v1 records remain distinct and can still be decoded or explicitly looked up. Source volume basis and raw history are unchanged. Historical points record returned and omitted interval counts over contributing sessions. Preparation reports sparse, empty and no-source dates independently. The viewer explicitly labels omitted intervals as no reported volume and retains the partial status for stale tails. The 30-session requirement and zero-median guard remain. The strict live cache replacement rule is unchanged; no changes to polling, membership or production deployment. MasterBot offline verification and genuine local repreparation are pending. No further provider diagnostic is required. SDK transport attempts were not measured.
+Version 2 is implemented on the experimental branch. Request identity includes the missing-interval policy; v1 records remain distinct and can still be decoded or explicitly looked up. Source volume basis and raw history are unchanged. Historical points record returned and omitted interval counts over contributing sessions. Preparation reports sparse, empty and no-source dates independently. The viewer explicitly labels omitted intervals as no reported volume and retains the partial status for stale tails. The 30-session requirement and zero-median guard remain. The strict live cache replacement rule is unchanged; no changes to polling, membership or production deployment. MasterBot offline verification and genuine local repreparation are recorded below. No further provider diagnostic is required. SDK transport attempts were not measured.
+
+## MasterBot validation — November 29, 2026
+
+Implementation checkpoint: `93a9b2185656294f6149f5cab65eced4851fae9f`.
+
+The operator reported the following results on the MasterBot experimental checkout:
+
+- Workspace verification: **306/306 PASS**, 8.804 seconds; no failures, errors or skips. Dash 2.18.2, Plotly 6.5.2, `dashing` environment. No real provider calls or production changes. Original integration source inventory is intentionally not reasserted. Desktop visual verification remains false.
+- Local-only history preparation in `closeout-qa` for the exact 27-symbol final November 27 Hot roster, target November 30: **15 ready, 12 unavailable, zero partial**, all version 2, zero application-level provider attempts. Each ready reference has 78 of 78 target boundaries; each unavailable reference has zero ready boundaries because one or more prior sessions contain no regular-session candles. Every row has zero no-source sessions. Overall `INCOMPLETE` is expected, not a test failure.
+- Ready: AEHL, AKTX, CCG, CCTG, DCX, DOGZ, INTC, LNKS, MSFT, NVDA, PDC, RETO, RILYP, TVGN, XTLB.
+
+| Remaining symbol | Nonempty sessions of 30 | Empty sessions |
+|---|---:|---:|
+| AIOS | 29 | 1 |
+| BRZX | 10 | 20 |
+| CCHP | 6 | 24 |
+| CHWM | 28 | 2 |
+| CRAM | 28 | 2 |
+| FFTT | 22 | 8 |
+| HDLB | 25 | 5 |
+| OFSSO | 17 | 13 |
+| RIBBU | 28 | 2 |
+| TLIH | 23 | 7 |
+| WHLRP | 6 | 24 |
+| ZYN | 10 | 20 |
+
+The 30-session requirement is unchanged; no minimum below 30 has been approved. A future configurable minimum of 20 would make 22 of 27 eligible for a same-time reference, 15 would make 23 eligible, and 10 would make 25 eligible, using the retained nonempty sessions only. These are projections, not validation of a smaller-sample definition, a positive median at every boundary, or correctness of unavailable sessions. Excluding empty dates can bias comparisons if they represent actual no-trade days. A smaller sample must be explicitly labeled and must not conflate absent source coverage with established inactivity.
+
+This completes the reported synthetic verification and genuine historical local preparation for v2. The revised live/current-session display has not yet been qualified. No further provider semantic diagnostics are required before moving to the next incremental indicator-development decision. Automatic next-Uni and on-demand preparation remain pending. No main or production deployment is authorized by this evidence.
