@@ -1,6 +1,7 @@
 """Source-backed historical volume curves and dated local reuse."""
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 import json
@@ -128,7 +129,7 @@ class TestHistoryStats(unittest.TestCase):
         with patch.object(self.store, "_calculate", side_effect=AssertionError("Unexpected recomputation")):
             again = self.store.prepare(self.request, prepared_at_utc=RECEIVED + timedelta(days=1))
         self.assertEqual(first, again)
-        with sqlite3.connect(self.store.database_path) as connection:
+        with closing(sqlite3.connect(self.store.database_path)) as connection, connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM baselines").fetchone()[0], 1)
 
     def test_lookup_is_dated_symbol_provider_and_definition_specific(self):
@@ -154,7 +155,7 @@ class TestHistoryStats(unittest.TestCase):
         revised = self.prepare()
         self.assertNotEqual(original.source_fingerprint, revised.source_fingerprint)
         self.assertEqual(revised.points[1].median_volume, 3000)
-        with sqlite3.connect(self.store.database_path) as connection:
+        with closing(sqlite3.connect(self.store.database_path)) as connection, connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 2)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM baselines").fetchone()[0], 2)
         self.assertNotEqual(original_source, replacement_source)
@@ -178,7 +179,7 @@ class TestHistoryStats(unittest.TestCase):
     def test_exact_reingest_deduplicates_source(self):
         first = self.ingest()
         self.assertEqual(self.ingest(), first)
-        with sqlite3.connect(self.store.database_path) as connection:
+        with closing(sqlite3.connect(self.store.database_path)) as connection, connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 1)
 
     def test_same_receipt_conflicting_sources_are_rejected(self):
@@ -273,7 +274,7 @@ class TestHistoryStats(unittest.TestCase):
     def test_inconsistent_saved_median_does_not_pass_lookup(self):
         self.ingest()
         self.prepare()
-        with sqlite3.connect(self.store.database_path) as connection:
+        with closing(sqlite3.connect(self.store.database_path)) as connection, connection:
             payload = json.loads(connection.execute("SELECT payload_json FROM baselines").fetchone()[0])
             payload["baseline"]["points"][0]["median_volume"] = -4
             connection.execute("UPDATE baselines SET payload_json=?", (json.dumps(payload),))
