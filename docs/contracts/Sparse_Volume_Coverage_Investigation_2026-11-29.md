@@ -1,0 +1,40 @@
+# Sparse volume coverage investigation
+
+**Operator date:** November 29, 2026 (Central Time). **Status:** evidence recorded; proposed calculation policy, not implemented.
+
+## Retained Hot pilot
+
+The final November 27 Hot revision was 55, containing 27 symbols. All 27 historical requests for target session November 30 were saved. The existing strict 30-session/complete-five-minute-coverage rule yielded 3 ready (INTC, MSFT, NVDA), 2 partial (AEHL, RETO), and 22 unavailable. Across 810 symbol-session combinations, 97 had every expected bar, 585 had some but not all bars, 128 had no returned regular-session bars, and none lacked a retained source. A retained response is not itself proof of complete market coverage.
+
+The read-only history diagnostic established that 15 symbols have at least one returned bar on every one of the 30 preceding sessions: AEHL, AKTX, CCG, CCTG, DCX, DOGZ, INTC, LNKS, MSFT, NVDA, PDC, RETO, RILYP, TVGN, XTLB. Under a nonempty-session sparse-bar policy these are candidates for 30-session baselines at all target boundaries; zero median denominators would still prevent a ratio. The other 12 have at least one entirely empty session. No assumption is made that they were listed or tradable on those dates.
+
+## Diagnostic observations
+
+Daily-versus-intraday report:
+`history/diagnostics/daily_volume_reconciliation/20261130T044938126885Z/report.json`
+
+Five application-level daily-history attempts: MSFT, AKTX, FFTT, ZYN, WHLRP. On all 98 symbol-days with data at both resolutions, daily volume exceeded the five-minute sum. On 52 symbol-days both were empty. In the MSFT control on October 16, 78 returned five-minute bars summed to 13,263,506 versus daily volume 24,882,137. The daily endpoint is therefore not a compatible completeness oracle without further field-semantics work.
+
+One-minute-versus-five-minute report:
+`history/diagnostics/intraday_volume_resolution/20261130T045308800838Z/report.json`
+
+Three application-level one-minute-history attempts, November 27 regular session (42 expected five-minute intervals):
+
+| Symbol | 5m bars | 1m bars | 5m sum | 1m sum | Equal present intervals | Different present intervals | Both absent |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| MSFT | 42 | 210 | 6120950 | 6120946 | 38 | 4 | 0 |
+| AKTX | 7 | 9 | 2268 | 2268 | 7 | 0 | 35 |
+| ZYN | 33 | 97 | 1652004 | 1652004 | 33 | 0 | 9 |
+
+No five-minute-absent interval contained positive one-minute volume. The ZYN 12:05–12:10 interval lay wholly within the Nasdaq-reported 12:04:43.823–12:14:44 halt and was absent at both resolutions. These results support a working sparse-bar interpretation, not proof of completeness for all securities, days, or providers.
+
+## Proposed policy
+
+- For a successfully acquired and validated completed historical session with at least one regular-session bar, compute cumulative **reported** volume by summing returned bars through the boundary. Omitted intervals contribute no reported volume. This is a documented provider-specific working assumption, not an assertion of independently proven zero trades. Preserve observed/omitted interval counts.
+- An entirely empty session remains unknown, not automatically a zero-volume day. A shorter effective history, minimum acceptable sample size, and whether to include confirmed zero-trade full sessions are separate decisions.
+- Current-session calculations use the successfully acquired, validated request's supported completed-interval cutoff, not the viewer's evaluation time or a future candle. Never fill unrequested/stale trailing periods or treat failed retrieval as successful. Before there is a regular-session bar visible at the evaluation cutoff, retain the waiting state unless a separately justified rule is adopted. A later bar must not establish earlier replay readiness.
+- Apply consistent volume semantics to #3, #4 and #5; keep the old strict definition and prepared records distinguishable from the new policy. Reprepare from retained provider responses locally, not by downloading the same history again. Keep raw data unchanged.
+- Initially retain the 30-prior-session requirement and same-time/actual-short-close alignment. Consider a separately configured minimum number of usable sessions rather than silently calling a smaller sample a 30-session median.
+- Do not block Hot admission, quote collection, or chart operation on unavailable historical statistics.
+
+No change to calculation code, data, or production deployment is made by this record. No further provider diagnostic is required before implementing and testing this bounded policy. SDK transport attempts were not measured.
