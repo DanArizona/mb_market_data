@@ -16,3 +16,7 @@ Indicator #1 is intended to express the observed volume increase over N seconds 
 The future historical-reference step must establish availability and boundary quality of compatible daily counter differences from retained journals, including 30 actual prior sessions, not merely 30 captured dates. A zero or unavailable median cannot yield a percentage. This document does not authorize a relaxed historical minimum or a mixed-basis proxy.
 
 The verifier expects 332 tests (320 prior plus 12 new); source publication alone is not a verification result. No live process restart is needed to review or test this candidate offline in a separate checkout.
+
+## Prior-session coverage probe
+
+`probes/inspect_quote_daily_coverage.py` uses the same 30 actual prior XNYS sessions as history preparation and validates saved plans against that calendar and journal identity. It opens only prior finished journals from the supplied root in read-only mode; absent, unmatched or unfinished evidence remains rejected. For up to five selected symbols it counts valid real-time counter sessions, provisional opening classifications, counter decreases/conflicts, and clean endpoints within five or 35 seconds of the actual session bounds. The latter wider band is diagnostic only, not an approved normalization rule. A completed controller status is not an audit PASS. No median is computed or persisted, and no provider request is made. Five new offline diagnostic tests bring the workspace verifier's expected count to 337; actual execution remains pending.
