@@ -50,11 +50,17 @@ QUOTE_COUNTER_TURNOVER = IndicatorDefinition(
     (QUOTE_COUNTER_VOLUME.definition_id,),
     "Quote-counter volume or visible shares-outstanding reference changes",
 )
+ROLLING_QUOTE_COUNTER_VOLUME = IndicatorDefinition(
+    "rolling_quote_counter_volume", 1,
+    "Rolling quote-counter increase (unnormalized)", "shares", (),
+    "Visible real-time quote counter, evaluation cutoff or requested window changes",
+)
 INDICATOR_DEFINITIONS: Mapping[str, IndicatorDefinition] = MappingProxyType({
     definition.definition_id: definition
     for definition in (
         REGULAR_SESSION_VOLUME, REGULAR_SESSION_TURNOVER,
         RELATIVE_REGULAR_SESSION_VOLUME, QUOTE_COUNTER_VOLUME, QUOTE_COUNTER_TURNOVER,
+        ROLLING_QUOTE_COUNTER_VOLUME,
     )
 })
 

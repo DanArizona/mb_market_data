@@ -185,17 +185,19 @@ class TestIndicatorDashboard(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         return response.get_json()
 
-    def refresh(self, app, client, *, symbol="AAA", live=False, symbol_trigger=False):
+    def refresh(self, app, client, *, symbol="AAA", live=False, symbol_trigger=False, rolling_seconds=60, window_trigger=False):
         key, callback = next(
             (key, value) for key, value in app.callback_map.items()
             if getattr(value["output"], "component_id", None) == "indicators-panel"
         )
         trigger = (
+            "indicator-rolling-seconds.value" if window_trigger else
             "membership-selected-symbol.data" if symbol_trigger else
             "live-refresh-count.data" if live else "replay-clock.children"
         )
         values = {
             "membership-selected-symbol": symbol,
+            "indicator-rolling-seconds": rolling_seconds,
             "live-refresh-count": {"event_count": 3, "refresh": 2},
             "replay-clock": "explicit test refresh",
         }
@@ -395,6 +397,19 @@ class TestIndicatorDashboard(unittest.TestCase):
         switched = self.refresh(app, client, symbol="BBB", symbol_trigger=True).get_json()
         self.assertEqual(find_component(switched, "indicator-quote-counter-volume-value")["children"], "1,000")
         self.assertEqual(find_component(switched, "indicator-quote-counter-turnover-value")["children"], "0.2%")
+
+    def test_rolling_window_control_uses_recorded_receipts_not_candle_history(self):
+        app, client = self.app(make_controller(candles=False), indicator_baseline_lookup=lambda symbol, day: history_baseline(symbol))
+        initial = self.layout(client)
+        self.assertEqual(find_component(initial, "indicator-rolling-seconds")["value"], 60)
+        self.assertEqual(find_component(initial, "indicator-rolling-quote-volume-value")["children"], "—")
+        changed = self.refresh(app, client, rolling_seconds=300, window_trigger=True)
+        self.assertEqual(changed.status_code, 200)
+        tree = changed.get_json()
+        self.assertEqual(find_component(tree, "indicator-rolling-quote-volume-value")["children"], "500")
+        self.assertEqual(find_component(tree, "indicator-rolling-actual-span")["children"], "300.000 seconds")
+        self.assertIn("no compatible quote-counter", find_component(tree, "indicator-rolling-normalization")["children"])
+        self.assertEqual(find_component(tree, "indicator-quote-counter-volume-value")["children"], "500")
 
     def test_mismatched_history_does_not_display_another_symbols_median(self):
         _, client = self.app(

@@ -90,6 +90,43 @@ def _quote_receipt(value):
     return value.astimezone(ET).isoformat(timespec="milliseconds")
 
 
+def _rolling_quote_children(html, rolling):
+    if rolling is None:
+        return []
+    ref, latest = rolling.reference, rolling.latest
+
+    def duration(value):
+        return f"{value:.3f} seconds" if value is not None else "Unavailable"
+
+    return [
+        html.H2("Indicator #1 · rolling quote volume (raw)"),
+        html.P(
+            "Historical normalization is not available: no compatible quote-counter "
+            "daily median has been established. Candle-volume history is not substituted.",
+            id="indicator-rolling-normalization", className="indicator-explanation",
+        ),
+        _result_card(
+            html, key="rolling-quote-volume", title="Rolling quote-counter increase",
+            description=f"Requested window: {rolling.requested_seconds} seconds",
+            formula="Latest quote.totalVolume − quote.totalVolume at or before the window start",
+            result=rolling.volume, through_label="Quote received ",
+        ),
+        html.Dl([
+            html.Div([html.Dt("Requested window start"), html.Dd(_quote_receipt(rolling.target_start_utc))]),
+            html.Div([html.Dt("Actual reference receipt"), html.Dd(_quote_receipt(ref.received_at_utc) if ref else "Unavailable")]),
+            html.Div([html.Dt("Reference counter"), html.Dd(_value_text(ref.value) if ref else "Unavailable")]),
+            html.Div([html.Dt("Latest receipt"), html.Dd(_quote_receipt(latest.received_at_utc) if latest else "Unavailable")]),
+            html.Div([html.Dt("Latest counter"), html.Dd(_value_text(latest.value) if latest else "Unavailable")]),
+            html.Div([html.Dt("Actual sampled span"), html.Dd(duration(rolling.actual_seconds), id="indicator-rolling-actual-span")]),
+            html.Div([html.Dt("Start boundary lag"), html.Dd(duration(rolling.start_lag_seconds))]),
+            html.Div([html.Dt("Latest receipt age at session evaluation boundary"), html.Dd(duration(rolling.latest_age_seconds))]),
+            html.Div([html.Dt("Valid observations in sampled window"), html.Dd(str(rolling.sample_count))]),
+            html.Div([html.Dt("Reference acquisition"), html.Dd(f"{ref.channel}: {ref.acquisition_id}" if ref else "Unavailable")]),
+            html.Div([html.Dt("Latest acquisition"), html.Dd(f"{latest.channel}: {latest.acquisition_id}" if latest else "Unavailable")]),
+        ], className="indicator-inputs"),
+    ]
+
+
 def _quote_counter_children(html, snapshot):
     counter = snapshot.quote_counter
     if counter is None:
@@ -308,4 +345,5 @@ def volume_indicator_children(
             className="indicator-source-details",
         ),
         *_quote_counter_children(html, snapshot),
+        *_rolling_quote_children(html, snapshot.quote_counter.rolling if snapshot.quote_counter else None),
     ]

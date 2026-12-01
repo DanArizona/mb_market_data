@@ -16,7 +16,9 @@ from .indicator_core import (
 )
 from .history_stats import DEFINITION_VERSION, BaselinePoint, PreparedBaseline
 from .observation_overlay import ET, OHLCV_INTERVAL, ObservationOverlayData
-from .quote_volume_indicators import QuoteCounterSnapshot, build_quote_counter_snapshot
+from .quote_volume_indicators import (
+    DEFAULT_ROLLING_SECONDS, QuoteCounterSnapshot, build_quote_counter_snapshot,
+)
 
 UTC = timezone.utc
 
@@ -147,6 +149,7 @@ def build_volume_indicator_snapshot(
     evaluation_time_utc: datetime | None = None,
     baseline: PreparedBaseline | None = None,
     baseline_error: str | None = None,
+    rolling_seconds: int = DEFAULT_ROLLING_SECONDS,
 ) -> VolumeIndicatorSnapshot:
     """Evaluate #3 and #4 with supplied session bounds and explicit time policy.
 
@@ -170,7 +173,7 @@ def build_volume_indicator_snapshot(
     bounds = _session_bounds(overlay.session_date, session_open, session_close)
     quote_counter = build_quote_counter_snapshot(
         overlay, bounds=bounds, cutoff=cutoff, shares_outstanding=shares,
-        shares_reason=shares_reason,
+        shares_reason=shares_reason, rolling_seconds=rolling_seconds,
     )
 
     def assemble(*, total=None, preopen=None, through=None, status="unavailable",

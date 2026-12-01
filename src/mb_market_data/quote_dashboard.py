@@ -19,6 +19,7 @@ from mb_market_data.membership_browser import (
 )
 from mb_market_data.observation_overlay import ObservationOverlayData
 from mb_market_data.indicator_view import volume_indicator_children
+from mb_market_data.quote_volume_indicators import DEFAULT_ROLLING_SECONDS, ROLLING_SECONDS_OPTIONS
 from mb_market_data.overlay_indicators import build_volume_indicator_snapshot
 from mb_market_data.history_stats import PreparedBaseline
 from mb_market_data.observation_overlay_view import (
@@ -1026,7 +1027,7 @@ def create_quote_dashboard(
     controls = _control_values(replay)
     indicator_open, indicator_close = indicator_session_bounds or (None, None)
 
-    def indicator_children(overlay: ObservationOverlayData | None) -> list[Any]:
+    def indicator_children(overlay: ObservationOverlayData | None, rolling_seconds: int = DEFAULT_ROLLING_SECONDS) -> list[Any]:
         baseline = None
         baseline_error = None
         if overlay is not None and indicator_baseline_lookup is not None:
@@ -1043,6 +1044,7 @@ def create_quote_dashboard(
                 evaluation_time_utc=datetime.now(timezone.utc) if live_mode else None,
                 baseline=baseline,
                 baseline_error=baseline_error,
+                rolling_seconds=rolling_seconds,
             )
             if overlay is not None else None
         )
@@ -1520,12 +1522,23 @@ def create_quote_dashboard(
                                 value="indicators",
                                 className="dashboard-tab",
                                 selected_className="dashboard-tab-selected",
-                                children=[html.Section(
-                                    indicator_children(replay.observation_overlay),
-                                    id="indicators-panel",
-                                    className="indicator-panel",
-                                    **{"aria-label": "Volume indicators for the displayed chart symbol"},
-                                )],
+                                children=[
+                                    html.Div([
+                                        html.Label("Indicator #1 rolling window (seconds)", htmlFor="indicator-rolling-seconds"),
+                                        dcc.RadioItems(
+                                            id="indicator-rolling-seconds",
+                                            options=[{"label": str(n), "value": n} for n in ROLLING_SECONDS_OPTIONS],
+                                            value=DEFAULT_ROLLING_SECONDS, inline=True,
+                                            labelStyle={"marginRight": "1rem"},
+                                        ),
+                                    ], className="indicator-panel"),
+                                    html.Section(
+                                        indicator_children(replay.observation_overlay),
+                                        id="indicators-panel",
+                                        className="indicator-panel",
+                                        **{"aria-label": "Volume indicators for the displayed chart symbol"},
+                                    ),
+                                ],
                             ),
                             dcc.Tab(
                                 label="Monitor",
@@ -2289,9 +2302,10 @@ def create_quote_dashboard(
                 "data" if live_mode else "children",
             ),
             Input("membership-selected-symbol", "data"),
+            Input("indicator-rolling-seconds", "value"),
         )
         def update_volume_indicators(
-            _clock_or_refresh: Any, selected_symbol: str | None,
+            _clock_or_refresh: Any, selected_symbol: str | None, rolling_seconds: int,
         ) -> Any:
             overlay = controller.snapshot().observation_overlay
             if (
@@ -2302,7 +2316,9 @@ def create_quote_dashboard(
                 # A rejected search leaves the displayed chart and its
                 # indicators on their last successfully selected symbol.
                 return no_update
-            return indicator_children(overlay)
+            if type(rolling_seconds) is not int or rolling_seconds not in ROLLING_SECONDS_OPTIONS:
+                return no_update
+            return indicator_children(overlay, rolling_seconds)
 
         @app.callback(
             Output("observation-overlay-reference", "data"),

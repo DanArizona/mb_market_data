@@ -156,5 +156,89 @@ class TestQuoteVolumeIndicators(unittest.TestCase):
             calculate_quote_counter_turnover(snapshot.volume, 1000)
 
 
+
+class TestRollingQuoteVolume(unittest.TestCase):
+    def rolling(self, points, cutoff, **kwargs):
+        return evaluate_counter(points, cutoff=cutoff, **kwargs).rolling
+
+    def test_late_admission_exact_window_without_opening_reference(self):
+        a, b = at(10, 13), at(10, 14)
+        result = self.rolling((sample(a, 1000), sample(b, 1250)), b)
+        self.assertEqual(result.volume.value, 250)
+        self.assertEqual(result.volume.status, "ready")
+        self.assertEqual(result.actual_seconds, 60)
+        self.assertEqual(result.start_lag_seconds, 0)
+        self.assertEqual(result.reference.received_at_utc, a)
+
+    def test_insufficient_window_waits(self):
+        a = at(10, 13)
+        result = self.rolling((sample(a, 1000), sample(a+timedelta(seconds=30), 1250)), a+timedelta(seconds=30))
+        self.assertEqual(result.volume.status, "waiting")
+        self.assertIsNone(result.volume.value)
+
+    def test_reference_before_boundary_with_actual_span(self):
+        a, b = at(10, 13), at(10, 14)
+        result = self.rolling((sample(a-timedelta(seconds=3), 1000), sample(a+timedelta(seconds=1), 1100), sample(b, 1250)), b)
+        self.assertEqual(result.volume.value, 250)
+        self.assertEqual(result.actual_seconds, 63)
+        self.assertEqual(result.start_lag_seconds, 3)
+
+    def test_excessive_start_lag_withholds_value(self):
+        a, b = at(10, 13), at(10, 14)
+        result = self.rolling((sample(a-timedelta(seconds=6), 1000), sample(b, 1250)), b)
+        self.assertEqual(result.volume.status, "unavailable")
+        self.assertIsNone(result.volume.value)
+        self.assertEqual(result.start_lag_seconds, 6)
+
+    def test_stale_and_failed_latest_are_partial(self):
+        a, b = at(10, 13), at(10, 14)
+        points = (sample(a, 1000), sample(b, 1250))
+        stale = self.rolling(points, b+timedelta(seconds=6))
+        self.assertEqual(stale.volume.status, "partial")
+        self.assertEqual(stale.volume.value, 250)
+        failed = self.rolling(points+(sample(b+timedelta(seconds=1), None, received=False, status="timeout"),), b+timedelta(seconds=1))
+        self.assertEqual(failed.volume.status, "partial")
+        self.assertEqual(failed.volume.value, 250)
+
+    def test_reset_inside_window_withholds_even_after_recovery(self):
+        a, b = at(10, 13), at(10, 14)
+        result = self.rolling((sample(a, 1000), sample(a+timedelta(seconds=20), 900), sample(b, 1250)), b)
+        self.assertEqual(result.volume.status, "unavailable")
+        self.assertIsNone(result.volume.value)
+
+    def test_old_reset_does_not_poison_rolling_window(self):
+        a, b = at(10, 13), at(10, 14)
+        result = evaluate_counter((sample(a-timedelta(seconds=30), 5000), sample(a, 1000), sample(b, 1250)), cutoff=b)
+        self.assertIsNone(result.volume.value)
+        self.assertEqual(result.rolling.volume.value, 250)
+        self.assertEqual(result.rolling.volume.status, "ready")
+
+    def test_conflict_at_reference_receipt_is_included(self):
+        a, b = at(10, 13), at(10, 14)
+        result = self.rolling((sample(a, 1000, identity="a"), sample(a, 1001, identity="b"), sample(b, 1250)), b)
+        self.assertEqual(result.volume.status, "unavailable")
+
+    def test_valid_zero_and_unchanged_provider_timestamp(self):
+        a, b = at(10, 13), at(10, 14)
+        result = self.rolling((sample(a, 1000), sample(b, 1000, provider=a)), b)
+        self.assertEqual(result.volume.value, 0)
+        self.assertEqual(result.volume.status, "ready")
+
+    def test_replay_causality_and_configurable_interval(self):
+        a, b = at(10, 13), at(10, 14)
+        mid = a+timedelta(seconds=30)
+        points = (sample(a, 1000), sample(mid, 1100), sample(b, 1250, available=b+timedelta(seconds=2)))
+        before = self.rolling(points, b, rolling_seconds=30)
+        after = self.rolling(points, b+timedelta(seconds=2), rolling_seconds=30)
+        self.assertEqual(before.volume.value, 100)
+        self.assertEqual(after.volume.value, 150)
+        self.assertEqual(self.rolling(points, b, rolling_seconds=30), before)
+        self.assertEqual(self.rolling(points, b+timedelta(seconds=2)).volume.value, 250)
+
+    def test_invalid_window_parameter_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.rolling((sample(at(10, 13), 1000),), at(10, 13), rolling_seconds=True)
+
+
 if __name__ == "__main__":
     unittest.main()

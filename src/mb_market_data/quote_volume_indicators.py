@@ -13,12 +13,16 @@ import math
 
 from .indicator_core import (
     IndicatorResult, calculate_quote_counter_volume, calculate_quote_counter_turnover,
-    valid_volume_count,
+    valid_volume_count, ROLLING_QUOTE_COUNTER_VOLUME, result_for,
 )
 from .observation_overlay import ET, ObservationOverlayData
 
 UTC = timezone.utc
 OPENING_REFERENCE_WINDOW = timedelta(seconds=5)
+ROLLING_SECONDS_OPTIONS = (15, 30, 60, 120, 300)
+DEFAULT_ROLLING_SECONDS = 60
+ROLLING_BOUNDARY_TOLERANCE = timedelta(seconds=5)
+ROLLING_FRESHNESS_TOLERANCE = timedelta(seconds=5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +38,60 @@ class QuoteCounterSample:
 
 
 @dataclass(frozen=True, slots=True)
+class RollingQuoteWindow:
+    volume: IndicatorResult
+    requested_seconds: int
+    target_start_utc: datetime | None
+    reference: QuoteCounterSample | None
+    latest: QuoteCounterSample | None
+    actual_seconds: float | None
+    start_lag_seconds: float | None
+    latest_age_seconds: float | None
+    sample_count: int
+
+
+def _rolling_window(samples, *, instant, closing, seconds, latest_outcome_valid):
+    """Evaluate already-visible, receipt-sorted samples from one regular session.
+
+    Anchor on the last actual receipt, never interpolate, and check every
+    recorded counter from the reference receipt (including equal-time ties).
+    A reset strictly before that receipt does not poison a later window.
+    """
+    latest = samples[-1]
+    target = latest.received_at_utc - timedelta(seconds=seconds)
+    age = (min(instant, closing) - latest.received_at_utc).total_seconds()
+    reference = next((s for s in reversed(samples) if s.received_at_utc <= target), None)
+
+    def result(status, reason, value=None, count=0):
+        span = (latest.received_at_utc-reference.received_at_utc).total_seconds() if reference else None
+        lag = (target-reference.received_at_utc).total_seconds() if reference else None
+        return RollingQuoteWindow(
+            result_for(ROLLING_QUOTE_COUNTER_VOLUME, value=value, status=status,
+                       reason=reason, through_utc=latest.received_at_utc),
+            seconds, target, reference, latest, span, lag, age, count,
+        )
+
+    if reference is None:
+        return result("waiting", "Waiting for a valid quote at or before the requested window start.")
+    window = [s for s in samples if s.received_at_utc >= reference.received_at_utc]
+    if target-reference.received_at_utc > ROLLING_BOUNDARY_TOLERANCE:
+        return result("unavailable", "Window-start quote is more than 5 seconds before the requested boundary.", count=len(window))
+    if any(b.value < a.value or
+           (b.received_at_utc == a.received_at_utc and b.value != a.value)
+           for a, b in zip(window, window[1:])):
+        return result("unavailable", "Quote counter decreased or conflicted inside the sampled window.", count=len(window))
+    status = "ready"
+    reason = "Observed Schwab quote.totalVolume increase between recorded receipts; not independently verified trade volume."
+    if age > ROLLING_FRESHNESS_TOLERANCE.total_seconds():
+        status = "partial"
+        reason += " Latest receipt is more than 5 seconds old at the evaluation boundary; showing an earlier window."
+    if not latest_outcome_valid:
+        status = "partial"
+        reason += " Latest observed acquisition lacks a valid real-time counter."
+    return result(status, reason, latest.value-reference.value, len(window))
+
+
+@dataclass(frozen=True, slots=True)
 class QuoteCounterSnapshot:
     volume: IndicatorResult
     turnover: IndicatorResult
@@ -42,6 +100,7 @@ class QuoteCounterSnapshot:
     latest: QuoteCounterSample | None
     sample_count: int
     decrease_count: int
+    rolling: RollingQuoteWindow | None = None
 
 
 def _aware(value):
@@ -80,9 +139,19 @@ def _reference_kind(sample, opening):
 def build_quote_counter_snapshot(
     overlay: ObservationOverlayData, *, bounds, cutoff: datetime,
     shares_outstanding: object, shares_reason: str,
+    rolling_seconds: int = DEFAULT_ROLLING_SECONDS,
 ) -> QuoteCounterSnapshot:
+    if type(rolling_seconds) is not int or rolling_seconds not in ROLLING_SECONDS_OPTIONS:
+        raise ValueError("Unsupported rolling quote volume window")
+
     def assemble(status, reason, reference=None, latest=None, kind="none",
-                 samples=0, decreases=0):
+                 samples=0, decreases=0, rolling=None):
+        if rolling is None:
+            rolling = RollingQuoteWindow(
+                result_for(ROLLING_QUOTE_COUNTER_VOLUME, value=None, status=status,
+                           reason=reason, through_utc=None),
+                rolling_seconds, None, None, None, None, None, None, 0,
+            )
         volume = calculate_quote_counter_volume(
             latest.value if latest is not None else None,
             reference.value if reference is not None else None,
@@ -93,7 +162,7 @@ def build_quote_counter_snapshot(
             volume, shares_outstanding, shares_reason=shares_reason,
         )
         return QuoteCounterSnapshot(volume, turnover, kind, reference, latest,
-                                    samples, decreases)
+                                    samples, decreases, rolling)
 
     instant = _aware(cutoff)
     if bounds is None or instant is None or instant.astimezone(ET).date() != overlay.session_date:
@@ -137,13 +206,15 @@ def build_quote_counter_snapshot(
     samples.sort(key=lambda s: (s.received_at_utc, s.available_at_utc, s.acquisition_id))
     reference, latest = samples[0], samples[-1]
     kind = _reference_kind(reference, opening)
+    rolling = _rolling_window(samples, instant=instant, closing=closing,
+                              seconds=rolling_seconds, latest_outcome_valid=max(outcomes)[2])
     decreases = sum(b.value < a.value for a, b in zip(samples, samples[1:]))
     conflicting = any(a.received_at_utc == b.received_at_utc and a.value != b.value
                       for a, b in zip(samples, samples[1:]))
     if decreases or conflicting:
         return assemble("unavailable",
                         "Quote counter decreased or conflicted at the same receipt time; no automatic reset or rebasing.",
-                        reference, latest, kind, len(samples), decreases)
+                        reference, latest, kind, len(samples), decreases, rolling)
     if kind == "provisional_opening":
         status = "ready"
         reason = ("Change from a provisional opening quote with preopen provider timestamps. "
@@ -157,4 +228,4 @@ def build_quote_counter_snapshot(
         reason += " Latest observed outcome lacks a valid real-time counter; showing the last valid receipt."
     if len(samples) == 1:
         reason += " Only the reference is visible; zero change is not zero session volume."
-    return assemble(status, reason, reference, latest, kind, len(samples), decreases)
+    return assemble(status, reason, reference, latest, kind, len(samples), decreases, rolling)
