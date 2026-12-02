@@ -375,6 +375,8 @@ Near-term work should be handled in small, testable weekly increments—normally
 - **Observation Overlay configurable bar periods and alternate providers, including Massive:** deferred; the MVP uses cached Schwab five-minute OHLCV.
 - **Observation Overlay algorithm, optimization, and backtesting integration:** deferred behind replay fidelity, historical-data quality, and the separate backtesting architecture.
 
+- **Observation Overlay Alerts tab — retained polling warnings (December 2):** deferred GUI enhancement. Keep the independent desktop pop-ups and audible alarms; add read-only live and historical review of saved alert-condition changes, with detection time, affected channel, message and active/cleared state. Do not make operator warnings depend on the Overlay. See the [unified Overlay plan](runbooks/Overlay_Unified_Release_Plan_2026-11-24.md) for the current evidence source and limits.
+
 ### Superseded or rejected directions
 
 - **Using the ToS Watchlist as the primary market-data universe:** superseded. ToS remains a display/execution adapter; Uni acquisition is API-based and independent.

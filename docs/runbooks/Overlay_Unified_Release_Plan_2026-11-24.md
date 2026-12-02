@@ -965,3 +965,11 @@ acquisition requires authentication but not an open market. Actual Schwab
 coverage determines readiness; 30-session availability is not assumed.
 See the [contract](../contracts/Historical_Volume_Reference_2026-11-29.md) and
 [MasterBot runbook](Prepare_Volume_History_2026-11-29.md).
+
+## December 2 — Deferred Alerts tab enhancement (accepted operator direction)
+
+Retain the independent, visible polling-health desktop pop-ups and audible warnings. Add a read-only Alerts tab feed for reviewing saved polling-monitor messages in the current and prior selected sessions. Preserve earlier incidents after recovery, and show detection time (ET in the viewer, original UTC in evidence), affected channel or service, text and active/cleared status. Do not tie alarm operation or acknowledgement to the Overlay or introduce collection/API dependencies. This is future GUI work, not a prerequisite for indicator development.
+
+At checkpoint `e625257b99318f8322214b5e463b27d9b12590fd`, the daily monitor supervisor in `src/mb_market_data/daily_health.py` writes urgent-condition changes as `{"at": ..., "urgent": {...}}` JSONL records under `output/daily_session/YYYY-MM-DD/health/alerts.jsonl`. This is a condition-change history, including clearance, not a complete audit of individual pop-up appearances, dismissals, acknowledgements, or notice-only messages. Missing history is unknown, not evidence of no alerts. The current Alerts tab explicitly has no separate historical feed connected. A future reader must respect the selected session, handle missing/malformed/partially written records safely and preserve the independent monitor.
+
+For the separate quote-counter-decrease investigation, compare original per-request start/receipt and provider quote/trade times on the 50 decreasing pairs with contemporaneous saved urgent-condition intervals/transitions. The monitor normally applies a 90-second slot grace and samples health periodically, so a detected alert can lag an overlapping or late response. No causation is established by temporal proximity; overlap can occur without an alarm. No changes to alarms, polling or indicator definitions are authorized by this note.
