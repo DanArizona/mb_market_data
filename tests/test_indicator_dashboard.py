@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
@@ -64,6 +65,16 @@ def history_baseline(
         status="partial" if missing_second else "ready",
         reason="Synthetic prior-session history fixture.", points=points,
     )
+
+
+def full_day_history_baseline(symbol="AAA", *, daily_median=10_000):
+    """Synthetic normal-length schedule with full daily reference."""
+    baseline = history_baseline(symbol)
+    points = baseline.points + tuple(
+        replace(baseline.points[-1], through_minute=minute, median_volume=daily_median)
+        for minute in range(13*60+5, 16*60+1, 5)
+    )
+    return replace(baseline, target_close_utc=at(16, 0), points=points)
 
 
 def source_cache(
@@ -409,7 +420,22 @@ class TestIndicatorDashboard(unittest.TestCase):
         self.assertEqual(find_component(tree, "indicator-rolling-quote-volume-value")["children"], "500")
         self.assertEqual(find_component(tree, "indicator-rolling-actual-span")["children"], "300.000 seconds")
         self.assertIn("no compatible quote-counter", find_component(tree, "indicator-rolling-normalization")["children"])
+        self.assertEqual(find_component(tree, "indicator-rolling-quote-daily-ratio-value")["children"], "—")
+        self.assertIn("shortened target", find_component(tree, "indicator-rolling-quote-daily-ratio-reason")["children"])
         self.assertEqual(find_component(tree, "indicator-quote-counter-volume-value")["children"], "500")
+
+    def test_mixed_basis_ratio_displayed_as_percent_without_current_candles(self):
+        app = create_quote_dashboard(
+            make_controller(candles=False), indicator_session_bounds=(at(9, 30), at(16, 0)),
+            indicator_baseline_lookup=lambda symbol, day: full_day_history_baseline(symbol),
+        )
+        client = app.server.test_client()
+        tree = self.refresh(app, client, rolling_seconds=300, window_trigger=True).get_json()
+        self.assertEqual(find_component(tree, "indicator-rolling-quote-volume-value")["children"], "500")
+        self.assertEqual(find_component(tree, "indicator-rolling-quote-daily-ratio-value")["children"], "5%")
+        self.assertEqual(find_component(tree, "indicator-rolling-daily-median")["children"], "10,000")
+        self.assertIn("mixed-basis approximation", find_component(tree, "indicator-rolling-normalization")["children"])
+        self.assertEqual(find_component(tree, "indicator-relative-volume-value")["children"], "—")
 
     def test_mismatched_history_does_not_display_another_symbols_median(self):
         _, client = self.app(

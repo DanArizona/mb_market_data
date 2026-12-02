@@ -8,7 +8,7 @@ from mb_market_data.indicator_core import (
     calculate_quote_counter_turnover, calculate_relative_regular_session_volume,
 )
 from test_volume_indicators import at, bar, evaluate, overlay, quote
-from test_indicator_dashboard import history_baseline
+from test_indicator_dashboard import history_baseline, full_day_history_baseline
 
 OPEN = at(9, 30)
 CLOSE = at(13, 0)
@@ -238,6 +238,73 @@ class TestRollingQuoteVolume(unittest.TestCase):
     def test_invalid_window_parameter_is_rejected(self):
         with self.assertRaises(ValueError):
             self.rolling((sample(at(10, 13), 1000),), at(10, 13), rolling_seconds=True)
+
+
+class TestRollingDailyCandleRatio(unittest.TestCase):
+    def snapshot(self, *, baseline=None, cutoff=None, latest=1250, **kwargs):
+        a, b = at(10, 13), at(10, 14)
+        data = overlay(quotes=(sample(a, 1000), sample(b, latest)), cutoff=cutoff or b)
+        data = replace(data, cache=None, candles=())
+        kwargs.setdefault("session_close", at(16, 0))
+        return evaluate(data, baseline=baseline, **kwargs)
+
+    def test_full_day_reference_independent_of_current_candles(self):
+        result = self.snapshot(baseline=full_day_history_baseline("TEST"))
+        self.assertEqual(result.quote_counter.rolling.volume.value, 250)
+        self.assertAlmostEqual(result.rolling_daily_ratio.value, 0.025)
+        self.assertEqual(result.rolling_daily_ratio.unit, "fraction")
+        self.assertEqual(result.rolling_daily_ratio.status, "ready")
+        self.assertEqual(result.rolling_daily_point.through_minute, 960)
+        self.assertIn("mixed-basis", result.rolling_daily_ratio.reason)
+        self.assertIsNone(result.volume.value)
+        self.assertIsNone(result.relative_volume.value)
+
+    def test_missing_history_does_not_hide_raw_rolling(self):
+        result = self.snapshot()
+        self.assertEqual(result.quote_counter.rolling.volume.value, 250)
+        self.assertIsNone(result.rolling_daily_ratio.value)
+        self.assertEqual(result.rolling_daily_ratio.status, "waiting")
+
+    def test_zero_daily_median_is_undefined(self):
+        result = self.snapshot(baseline=full_day_history_baseline("TEST", daily_median=0))
+        self.assertEqual(result.quote_counter.rolling.volume.value, 250)
+        self.assertIsNone(result.rolling_daily_ratio.value)
+        self.assertIn("zero is undefined", result.rolling_daily_ratio.reason)
+
+    def test_zero_numerator_is_valid(self):
+        result = self.snapshot(baseline=full_day_history_baseline("TEST"), latest=1000)
+        self.assertEqual(result.rolling_daily_ratio.value, 0)
+
+    def test_incomplete_historical_coverage_withholds_ratio(self):
+        baseline = full_day_history_baseline("TEST")
+        point = replace(baseline.points[-1], contributing_sessions=29, median_volume=None,
+                        missing_sessions=(baseline.target_session,))
+        result = self.snapshot(baseline=replace(baseline, points=baseline.points[:-1]+(point,)))
+        self.assertIsNone(result.rolling_daily_ratio.value)
+        self.assertIn("29 of 30", result.rolling_daily_ratio.reason)
+
+    def test_shortened_target_does_not_use_truncated_daily_median(self):
+        result = self.snapshot(baseline=history_baseline("TEST"), session_close=at(13, 0))
+        self.assertEqual(result.quote_counter.rolling.volume.value, 250)
+        self.assertIsNone(result.rolling_daily_ratio.value)
+        self.assertIsNone(result.rolling_daily_point)
+        self.assertIn("shortened target", result.rolling_daily_ratio.reason)
+
+    def test_wrong_symbol_reference_not_used(self):
+        result = self.snapshot(baseline=full_day_history_baseline("OTHER"))
+        self.assertIsNone(result.rolling_daily_ratio.value)
+        self.assertIsNone(result.rolling_daily_point)
+
+    def test_future_preparation_not_visible_in_live_mode(self):
+        baseline = replace(full_day_history_baseline("TEST"), prepared_at_utc=at(10, 15))
+        result = self.snapshot(baseline=baseline, live_mode=True)
+        self.assertEqual(result.rolling_daily_ratio.status, "waiting")
+        self.assertIsNone(result.rolling_daily_ratio.value)
+
+    def test_stale_raw_window_retains_partial_quality(self):
+        result = self.snapshot(baseline=full_day_history_baseline("TEST"), cutoff=at(10, 14, 6))
+        self.assertAlmostEqual(result.rolling_daily_ratio.value, 0.025)
+        self.assertEqual(result.rolling_daily_ratio.status, "partial")
 
 
 if __name__ == "__main__":

@@ -7,12 +7,12 @@ bounded selected-symbol daily bar set is small; a general runtime is unnecessary
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 
 from .indicator_core import (
     IndicatorResult, calculate_regular_session_turnover,
     calculate_regular_session_volume, calculate_relative_regular_session_volume,
-    valid_share_count,
+    valid_share_count, calculate_rolling_quote_daily_ratio,
 )
 from .history_stats import DEFINITION_VERSION, BaselinePoint, PreparedBaseline
 from .observation_overlay import ET, OHLCV_INTERVAL, ObservationOverlayData
@@ -47,6 +47,8 @@ class VolumeIndicatorSnapshot:
     baseline: PreparedBaseline | None
     baseline_point: BaselinePoint | None
     quote_counter: QuoteCounterSnapshot | None = None
+    rolling_daily_ratio: IndicatorResult | None = None
+    rolling_daily_point: BaselinePoint | None = None
 
 
 def _utc(value: datetime) -> datetime:
@@ -141,6 +143,49 @@ def _relative_volume(
     return relative, accepted, point
 
 
+def _rolling_daily_ratio(
+    rolling, *, accepted_baseline, requested_baseline, baseline_error,
+    live_mode, cutoff,
+):
+    """Reuse the prepared full-day point without acquiring or summing new bars.
+
+    A shortened target has no 16:00 point in the existing same-time curve.
+    Do not mistake its target-close cumulative median for a full-day median.
+    """
+    point = None
+    status = "waiting"
+    reason = "Historical full-session candle median has not been prepared."
+    if baseline_error:
+        status, reason = "unavailable", "Historical reference could not be read: " + baseline_error
+    elif accepted_baseline is None and requested_baseline is not None:
+        if live_mode and _utc(requested_baseline.prepared_at_utc) > cutoff:
+            reason = "Historical reference had not been prepared by the evaluation time."
+        else:
+            status, reason = "unavailable", "Historical reference does not match the symbol, session, schedule or basis."
+    elif accepted_baseline is not None:
+        if accepted_baseline.target_close_utc.astimezone(ET).time() != time(16, 0):
+            status, reason = "unavailable", (
+                "No full-day median in the shortened target-session reference; "
+                "the shortened target-close point is not a daily total."
+            )
+        else:
+            point = accepted_baseline.point_at(accepted_baseline.target_close_utc)
+            if point is None:
+                status, reason = "unavailable", "Prepared reference has no full-day boundary."
+            elif (point.expected_sessions != 30 or point.contributing_sessions != 30
+                  or point.missing_sessions or point.median_volume is None):
+                status, reason = "unavailable", (
+                    f"Full-day historical coverage: {point.contributing_sessions} of 30 prior sessions."
+                )
+            else:
+                status, reason = "ready", "Prepared full regular-session candle median."
+    result = calculate_rolling_quote_daily_ratio(
+        rolling.volume, point.median_volume if point is not None else None,
+        reference_status=status, reference_reason=reason,
+    )
+    return result, point
+
+
 def build_volume_indicator_snapshot(
     overlay: ObservationOverlayData, *,
     session_open: datetime | None = None,
@@ -188,11 +233,17 @@ def build_volume_indicator_snapshot(
             volume, overlay=overlay, bounds=bounds, baseline=baseline,
             baseline_error=baseline_error, live_mode=live_mode, cutoff=cutoff,
         )
+        rolling_daily_ratio, rolling_daily_point = _rolling_daily_ratio(
+            quote_counter.rolling, accepted_baseline=matched_baseline,
+            requested_baseline=baseline, baseline_error=baseline_error,
+            live_mode=live_mode, cutoff=cutoff,
+        )
         return VolumeIndicatorSnapshot(
             overlay.symbol, overlay.session_date, cutoff, volume, turnover,
             shares, shares_observed, shares_acquisition, source_id, received,
             policy, count, expected, missing, stale, omitted, total, preopen,
             relative, matched_baseline, baseline_point, quote_counter,
+            rolling_daily_ratio, rolling_daily_point,
         )
 
     if bounds is None:

@@ -41,8 +41,11 @@ def _value_text(
 def _result_card(
     html: Any, *, key: str, title: str, description: str, formula: str,
     result: Any, percent: bool = False, multiple: bool = False,
-    through_label: str = "Volume through ",
+    through_label: str = "Volume through ", unit_label: str | None = None,
 ) -> Any:
+    value = result.value
+    if percent and result.unit == "fraction" and value is not None:
+        value *= 100
     return html.Article(
         [
             html.Div(
@@ -60,10 +63,11 @@ def _result_card(
             html.Div(
                 [
                     html.Strong(
-                        _value_text(result.value, percent=percent, multiple=multiple),
+                        _value_text(value, percent=percent, multiple=multiple),
                         id=f"indicator-{key}-value",
                     ),
                     html.Span(
+                        unit_label if unit_label is not None else
                         "the same-time median" if multiple else
                         "of shares outstanding" if percent else "shares"
                     ),
@@ -90,7 +94,8 @@ def _quote_receipt(value):
     return value.astimezone(ET).isoformat(timespec="milliseconds")
 
 
-def _rolling_quote_children(html, rolling):
+def _rolling_quote_children(html, snapshot):
+    rolling = snapshot.quote_counter.rolling if snapshot.quote_counter else None
     if rolling is None:
         return []
     ref, latest = rolling.reference, rolling.latest
@@ -99,12 +104,20 @@ def _rolling_quote_children(html, rolling):
         return f"{value:.3f} seconds" if value is not None else "Unavailable"
 
     return [
-        html.H2("Indicator #1 · rolling quote volume (raw)"),
+        html.H2("Indicator #1 · short-term normalized volume"),
         html.P(
-            "Historical normalization is not available: no compatible quote-counter "
-            "daily median has been established. Candle-volume history is not substituted.",
+            "Experimental mixed-basis approximation: no compatible quote-counter daily median "
+            "has been established. This version explicitly uses the full regular-session "
+            "five-minute candle median for normalization; measurement bases differ.",
             id="indicator-rolling-normalization", className="indicator-explanation",
         ),
+        *([_result_card(
+            html, key="rolling-quote-daily-ratio", title="Short-term normalized volume (experimental)",
+            description=f"Mixed basis · requested window: {rolling.requested_seconds} seconds",
+            formula="100 × rolling quote-counter increase / median full-day candle volume",
+            result=snapshot.rolling_daily_ratio, percent=True,
+            unit_label="of median daily candle volume", through_label="Quote received ",
+        )] if snapshot.rolling_daily_ratio is not None else []),
         _result_card(
             html, key="rolling-quote-volume", title="Rolling quote-counter increase",
             description=f"Requested window: {rolling.requested_seconds} seconds",
@@ -112,6 +125,14 @@ def _rolling_quote_children(html, rolling):
             result=rolling.volume, through_label="Quote received ",
         ),
         html.Dl([
+            html.Div([html.Dt("Historical daily candle median"),
+                      html.Dd(_value_text(snapshot.rolling_daily_point.median_volume)
+                              if snapshot.rolling_daily_point is not None
+                              and snapshot.rolling_daily_point.median_volume is not None
+                              else "Unavailable", id="indicator-rolling-daily-median")]),
+            html.Div([html.Dt("Full-day historical coverage"),
+                      html.Dd(f"{snapshot.rolling_daily_point.contributing_sessions} of 30 sessions"
+                              if snapshot.rolling_daily_point is not None else "Unavailable")]),
             html.Div([html.Dt("Requested window start"), html.Dd(_quote_receipt(rolling.target_start_utc))]),
             html.Div([html.Dt("Actual reference receipt"), html.Dd(_quote_receipt(ref.received_at_utc) if ref else "Unavailable")]),
             html.Div([html.Dt("Reference counter"), html.Dd(_value_text(ref.value) if ref else "Unavailable")]),
@@ -345,5 +366,5 @@ def volume_indicator_children(
             className="indicator-source-details",
         ),
         *_quote_counter_children(html, snapshot),
-        *_rolling_quote_children(html, snapshot.quote_counter.rolling if snapshot.quote_counter else None),
+        *_rolling_quote_children(html, snapshot),
     ]

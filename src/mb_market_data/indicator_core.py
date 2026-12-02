@@ -55,12 +55,18 @@ ROLLING_QUOTE_COUNTER_VOLUME = IndicatorDefinition(
     "Rolling quote-counter increase (unnormalized)", "shares", (),
     "Visible real-time quote counter, evaluation cutoff or requested window changes",
 )
+ROLLING_QUOTE_DAILY_CANDLE_RATIO = IndicatorDefinition(
+    "rolling_quote_volume_relative_daily_candles", 1,
+    "Rolling quote volume / historical daily candle volume (mixed-basis experimental)",
+    "fraction", (ROLLING_QUOTE_COUNTER_VOLUME.definition_id,),
+    "Rolling quote-counter result or prepared daily candle median changes",
+)
 INDICATOR_DEFINITIONS: Mapping[str, IndicatorDefinition] = MappingProxyType({
     definition.definition_id: definition
     for definition in (
         REGULAR_SESSION_VOLUME, REGULAR_SESSION_TURNOVER,
         RELATIVE_REGULAR_SESSION_VOLUME, QUOTE_COUNTER_VOLUME, QUOTE_COUNTER_TURNOVER,
-        ROLLING_QUOTE_COUNTER_VOLUME,
+        ROLLING_QUOTE_COUNTER_VOLUME, ROLLING_QUOTE_DAILY_CANDLE_RATIO,
     )
 })
 
@@ -275,3 +281,37 @@ def calculate_quote_counter_turnover(
                           through_utc=volume.through_utc)
     return result_for(QUOTE_COUNTER_TURNOVER, value=100*value/shares,
                       status=volume.status, reason=volume.reason, through_utc=volume.through_utc)
+
+
+def calculate_rolling_quote_daily_ratio(
+    rolling_volume: IndicatorResult, median_daily_candle_volume: int | float | None, *,
+    reference_status: str, reference_reason: str,
+) -> IndicatorResult:
+    """Explicitly mixed-basis approximation, not a compatible quote-volume ratio."""
+    if (rolling_volume.definition_id != ROLLING_QUOTE_COUNTER_VOLUME.definition_id
+            or rolling_volume.definition_version != ROLLING_QUOTE_COUNTER_VOLUME.version
+            or rolling_volume.unit != "shares"):
+        raise ValueError("Rolling normalization requires the registered rolling quote-counter result")
+
+    def result(value, status, reason):
+        return result_for(ROLLING_QUOTE_DAILY_CANDLE_RATIO, value=value, status=status,
+                          reason=reason, through_utc=rolling_volume.through_utc)
+
+    if rolling_volume.value is None or rolling_volume.status in {"waiting", "unavailable"}:
+        return result(None, rolling_volume.status, rolling_volume.reason)
+    if reference_status != "ready":
+        return result(None, "waiting" if reference_status == "waiting" else "unavailable",
+                      reference_reason)
+    if (isinstance(median_daily_candle_volume, bool)
+            or not isinstance(median_daily_candle_volume, (int, float))
+            or not math.isfinite(median_daily_candle_volume)
+            or median_daily_candle_volume <= 0):
+        return result(None, "unavailable",
+                      "A positive finite historical daily candle median is required; zero is undefined.")
+    numerator = valid_volume_count(rolling_volume.value)
+    if numerator is None:
+        return result(None, "unavailable", "Invalid rolling quote-counter increase.")
+    return result(numerator / median_daily_candle_volume, rolling_volume.status,
+                  "Experimental mixed-basis approximation: rolling quote-counter increase / "
+                  "median full regular-session five-minute candle volume over 30 prior sessions. "
+                  + rolling_volume.reason)
