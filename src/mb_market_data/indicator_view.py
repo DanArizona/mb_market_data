@@ -99,6 +99,12 @@ def _rolling_quote_children(html, snapshot):
     if rolling is None:
         return []
     ref, latest = rolling.reference, rolling.latest
+    mode_label = {
+        "none": "No sampled window",
+        "rolling": "Full rolling window",
+        "opening_provisional": "Opening expansion (provisional opening quote)",
+        "first_observation_expanding": "First-observation expansion (partial coverage)",
+    }[rolling.window_mode]
 
     def duration(value):
         return f"{value:.3f} seconds" if value is not None else "Unavailable"
@@ -113,15 +119,15 @@ def _rolling_quote_children(html, snapshot):
         ),
         *([_result_card(
             html, key="rolling-quote-daily-ratio", title="Short-term normalized volume (experimental)",
-            description=f"Mixed basis · requested window: {rolling.requested_seconds} seconds",
+            description=f"Mixed basis · N = {rolling.requested_seconds} seconds · {mode_label}",
             formula="100 × rolling quote-counter increase / median full-day candle volume",
             result=snapshot.rolling_daily_ratio, percent=True,
             unit_label="of median daily candle volume", through_label="Quote received ",
         )] if snapshot.rolling_daily_ratio is not None else []),
         _result_card(
             html, key="rolling-quote-volume", title="Rolling quote-counter increase",
-            description=f"Requested window: {rolling.requested_seconds} seconds",
-            formula="Latest quote.totalVolume − quote.totalVolume at or before the window start",
+            description=f"N = {rolling.requested_seconds} seconds · {mode_label}",
+            formula="Latest quote.totalVolume − selected recorded reference counter (no extrapolation)",
             result=rolling.volume, through_label="Quote received ",
         ),
         html.Dl([
@@ -133,13 +139,15 @@ def _rolling_quote_children(html, snapshot):
             html.Div([html.Dt("Full-day historical coverage"),
                       html.Dd(f"{snapshot.rolling_daily_point.contributing_sessions} of 30 sessions"
                               if snapshot.rolling_daily_point is not None else "Unavailable")]),
-            html.Div([html.Dt("Requested window start"), html.Dd(_quote_receipt(rolling.target_start_utc))]),
+            html.Div([html.Dt("Window mode"), html.Dd(mode_label, id="indicator-rolling-window-mode")]),
+            html.Div([html.Dt("Ideal window start (clamped to opening)"), html.Dd(_quote_receipt(rolling.target_start_utc))]),
             html.Div([html.Dt("Actual reference receipt"), html.Dd(_quote_receipt(ref.received_at_utc) if ref else "Unavailable")]),
             html.Div([html.Dt("Reference counter"), html.Dd(_value_text(ref.value) if ref else "Unavailable")]),
             html.Div([html.Dt("Latest receipt"), html.Dd(_quote_receipt(latest.received_at_utc) if latest else "Unavailable")]),
             html.Div([html.Dt("Latest counter"), html.Dd(_value_text(latest.value) if latest else "Unavailable")]),
             html.Div([html.Dt("Actual sampled span"), html.Dd(duration(rolling.actual_seconds), id="indicator-rolling-actual-span")]),
-            html.Div([html.Dt("Start boundary lag"), html.Dd(duration(rolling.start_lag_seconds))]),
+            html.Div([html.Dt("Start offset (ideal − actual; negative = later reference)"), html.Dd(duration(rolling.start_lag_seconds))]),
+            html.Div([html.Dt("Rolling definition"), html.Dd(f"{rolling.volume.definition_id} v{rolling.volume.definition_version}")]),
             html.Div([html.Dt("Latest receipt age at session evaluation boundary"), html.Dd(duration(rolling.latest_age_seconds))]),
             html.Div([html.Dt("Valid observations in sampled window"), html.Dd(str(rolling.sample_count))]),
             html.Div([html.Dt("Reference acquisition"), html.Dd(f"{ref.channel}: {ref.acquisition_id}" if ref else "Unavailable")]),

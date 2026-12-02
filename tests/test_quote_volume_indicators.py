@@ -170,11 +170,15 @@ class TestRollingQuoteVolume(unittest.TestCase):
         self.assertEqual(result.start_lag_seconds, 0)
         self.assertEqual(result.reference.received_at_utc, a)
 
-    def test_insufficient_window_waits(self):
+    def test_insufficient_full_window_expands_from_first_observation(self):
         a = at(10, 13)
         result = self.rolling((sample(a, 1000), sample(a+timedelta(seconds=30), 1250)), a+timedelta(seconds=30))
-        self.assertEqual(result.volume.status, "waiting")
-        self.assertIsNone(result.volume.value)
+        self.assertEqual(result.volume.status, "partial")
+        self.assertEqual(result.volume.value, 250)
+        self.assertEqual(result.window_mode, "first_observation_expanding")
+        self.assertEqual(result.actual_seconds, 30)
+        self.assertEqual(result.start_lag_seconds, -30)
+        self.assertIn("earlier volume is unknown", result.volume.reason)
 
     def test_reference_before_boundary_with_actual_span(self):
         a, b = at(10, 13), at(10, 14)
@@ -235,6 +239,107 @@ class TestRollingQuoteVolume(unittest.TestCase):
         self.assertEqual(self.rolling(points, b, rolling_seconds=30), before)
         self.assertEqual(self.rolling(points, b+timedelta(seconds=2)).volume.value, 250)
 
+
+    def test_opening_expansion_and_transition_to_full_window(self):
+        first = opening_sample()
+        t30 = OPEN+timedelta(seconds=30)
+        t60 = OPEN+timedelta(seconds=60)
+        t61 = OPEN+timedelta(seconds=61)
+        points = (first, sample(t30, 1400), sample(t60, 1800), sample(t61, 1850))
+        early = self.rolling(points, t30)
+        self.assertEqual(early.volume.value, 400)
+        self.assertEqual(early.volume.status, "ready")
+        self.assertEqual(early.window_mode, "opening_provisional")
+        self.assertEqual(early.target_start_utc, OPEN)
+        self.assertAlmostEqual(early.actual_seconds, 29.45)
+        self.assertAlmostEqual(early.start_lag_seconds, -.55)
+        self.assertIn("provisional opening", early.volume.reason)
+        self.assertEqual(self.rolling(points, t60).window_mode, "opening_provisional")
+        full = self.rolling(points, t61)
+        self.assertEqual(full.window_mode, "rolling")
+        self.assertEqual(full.volume.value, 850)
+        self.assertAlmostEqual(full.actual_seconds, 60.45)
+        self.assertEqual(full.volume.definition_version, 2)
+
+    def test_opening_posttrade_first_receipt_is_partial(self):
+        a = OPEN+timedelta(seconds=1)
+        b = OPEN+timedelta(seconds=30)
+        result = self.rolling((sample(a, 1500), sample(b, 1850)), b)
+        self.assertEqual(result.window_mode, "first_observation_expanding")
+        self.assertEqual(result.volume.status, "partial")
+        self.assertEqual(result.volume.value, 350)
+        self.assertEqual(result.actual_seconds, 29)
+        self.assertEqual(result.target_start_utc, OPEN)
+
+    def test_single_receipt_and_equal_time_duplicates_wait(self):
+        a = OPEN+timedelta(seconds=1)
+        for points in ((sample(a, 1000),),
+                       (sample(a, 1000, identity="a"), sample(a, 1000, identity="b"))):
+            result = self.rolling(points, a)
+            self.assertEqual(result.volume.status, "waiting")
+            self.assertIsNone(result.volume.value)
+            self.assertEqual(result.actual_seconds, 0)
+
+    def test_conflicting_equal_receipts_withhold_expanding_result(self):
+        a = OPEN+timedelta(seconds=1)
+        result = self.rolling((sample(a, 1000, identity="a"), sample(a, 1100, identity="b")), a)
+        self.assertEqual(result.volume.status, "unavailable")
+        self.assertIsNone(result.volume.value)
+
+    def test_expansion_does_not_substitute_preopen_quote(self):
+        b = OPEN+timedelta(seconds=30)
+        points = (sample(OPEN-timedelta(minutes=5), 500), opening_sample(), sample(b, 1400))
+        result = self.rolling(points, b)
+        self.assertEqual(result.volume.value, 400)
+        self.assertEqual(result.reference.value, 1000)
+        self.assertEqual(result.window_mode, "opening_provisional")
+        before = self.rolling(points, OPEN-timedelta(seconds=1))
+        self.assertEqual(before.volume.status, "waiting")
+        self.assertIsNone(before.volume.value)
+
+    def test_opening_expansion_does_not_use_unavailable_receipt(self):
+        a = opening_sample()
+        b = OPEN+timedelta(seconds=30)
+        points = (a, sample(b, 1400, available=b+timedelta(seconds=2)))
+        before = self.rolling(points, b)
+        self.assertEqual(before.volume.status, "waiting")
+        self.assertIsNone(before.volume.value)
+        later = self.rolling(points, b+timedelta(seconds=2))
+        self.assertEqual(later.volume.value, 400)
+        self.assertEqual(self.rolling(points, b), before)
+
+    def test_promotion_reuses_previous_channel_observations(self):
+        a, b = at(10, 13), at(10, 14)
+        points = (replace(sample(a, 1000), channel="uni"),
+                  replace(sample(a+timedelta(seconds=30), 1300), channel="focus"),
+                  sample(b, 1600))
+        early = self.rolling(points, a+timedelta(seconds=30))
+        self.assertEqual(early.volume.value, 300)
+        self.assertEqual(early.reference.channel, "uni")
+        self.assertEqual(early.window_mode, "first_observation_expanding")
+        full = self.rolling(points, b)
+        self.assertEqual(full.volume.value, 600)
+        self.assertEqual(full.reference.channel, "uni")
+        self.assertEqual(full.window_mode, "rolling")
+
+    def test_expanding_counter_decrease_remains_unavailable(self):
+        a = OPEN+timedelta(seconds=1)
+        b = OPEN+timedelta(seconds=20)
+        result = self.rolling((sample(a, 1000), sample(b, 900)), b)
+        self.assertEqual(result.window_mode, "first_observation_expanding")
+        self.assertEqual(result.volume.status, "unavailable")
+        self.assertIsNone(result.volume.value)
+
+    def test_opening_stale_expansion_partial_and_zero_valid(self):
+        b = OPEN+timedelta(seconds=30)
+        points = (opening_sample(), sample(b, 1000))
+        result = self.rolling(points, b)
+        self.assertEqual(result.volume.value, 0)
+        self.assertEqual(result.volume.status, "ready")
+        stale = self.rolling(points, b+timedelta(seconds=6))
+        self.assertEqual(stale.volume.value, 0)
+        self.assertEqual(stale.volume.status, "partial")
+
     def test_invalid_window_parameter_is_rejected(self):
         with self.assertRaises(ValueError):
             self.rolling((sample(at(10, 13), 1000),), at(10, 13), rolling_seconds=True)
@@ -247,6 +352,24 @@ class TestRollingDailyCandleRatio(unittest.TestCase):
         data = replace(data, cache=None, candles=())
         kwargs.setdefault("session_close", at(16, 0))
         return evaluate(data, baseline=baseline, **kwargs)
+
+
+    def test_opening_normalization_before_full_window(self):
+        b = OPEN+timedelta(seconds=30)
+        data = overlay(quotes=(opening_sample(), sample(b, 1400)), cutoff=b)
+        result = evaluate(data, session_close=at(16, 0), baseline=full_day_history_baseline("TEST"))
+        self.assertEqual(result.quote_counter.rolling.window_mode, "opening_provisional")
+        self.assertAlmostEqual(result.rolling_daily_ratio.value, .04)
+        self.assertEqual(result.rolling_daily_ratio.status, "ready")
+        self.assertEqual(result.rolling_daily_ratio.definition_version, 2)
+
+    def test_first_observation_expansion_normalization_is_partial(self):
+        a, b = at(10, 13), at(10, 13, 30)
+        data = overlay(quotes=(sample(a, 1000), sample(b, 1250)), cutoff=b)
+        result = evaluate(data, session_close=at(16, 0), baseline=full_day_history_baseline("TEST"))
+        self.assertAlmostEqual(result.rolling_daily_ratio.value, .025)
+        self.assertEqual(result.rolling_daily_ratio.status, "partial")
+        self.assertEqual(result.quote_counter.rolling.actual_seconds, 30)
 
     def test_full_day_reference_independent_of_current_candles(self):
         result = self.snapshot(baseline=full_day_history_baseline("TEST"))

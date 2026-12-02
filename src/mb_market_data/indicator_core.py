@@ -51,12 +51,12 @@ QUOTE_COUNTER_TURNOVER = IndicatorDefinition(
     "Quote-counter volume or visible shares-outstanding reference changes",
 )
 ROLLING_QUOTE_COUNTER_VOLUME = IndicatorDefinition(
-    "rolling_quote_counter_volume", 1,
-    "Rolling quote-counter increase (unnormalized)", "shares", (),
+    "rolling_quote_counter_volume", 2,
+    "Rolling or expanding quote-counter increase (unnormalized)", "shares", (),
     "Visible real-time quote counter, evaluation cutoff or requested window changes",
 )
 ROLLING_QUOTE_DAILY_CANDLE_RATIO = IndicatorDefinition(
-    "rolling_quote_volume_relative_daily_candles", 1,
+    "rolling_quote_volume_relative_daily_candles", 2,
     "Rolling quote volume / historical daily candle volume (mixed-basis experimental)",
     "fraction", (ROLLING_QUOTE_COUNTER_VOLUME.definition_id,),
     "Rolling quote-counter result or prepared daily candle median changes",

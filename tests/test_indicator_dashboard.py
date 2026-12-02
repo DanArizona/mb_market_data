@@ -98,12 +98,13 @@ def source_cache(
     )
 
 
-def quote_event(minute: int, *, shares: bool = True) -> QuoteAcquisitionEvent:
-    completed = at(9, minute)
+def quote_event(minute: int, *, shares: bool = True, second: int = 0, volume_offset: int = 0) -> QuoteAcquisitionEvent:
+    completed = at(9, minute, second)
+    identity = str(minute) if not second else f"{minute}-{second}"
     scheduled = completed - timedelta(milliseconds=200)
     header = StoredAcquisition(
-        acquisition_id=f"focus-{minute}", run_id="focus-fixture", channel="focus",
-        channel_revision=0, session_date=DAY, slot_id=f"slot-{minute}",
+        acquisition_id=f"focus-{identity}", run_id="focus-fixture", channel="focus",
+        channel_revision=0, session_date=DAY, slot_id=f"slot-{identity}",
         scheduled_at_utc=scheduled, dispatched_at_utc=scheduled,
         completed_at_utc=completed, request_count=1, batch_size=400,
         requested_symbol_count=2, unexpected_symbols=(), content_sha256="fixture",
@@ -115,7 +116,7 @@ def quote_event(minute: int, *, shares: bool = True) -> QuoteAcquisitionEvent:
             detail=None, schwab_batch_number=1, request_started_at_utc=scheduled,
             response_received_at_utc=completed,
             values={"quote_last_price": 10.25, "realtime": 1,
-                    "quote_total_volume": 1000 + (minute - 31) * (100 if symbol == "AAA" else 200),
+                    "quote_total_volume": 1000 + volume_offset + (minute - 31) * (100 if symbol == "AAA" else 200),
                     **({"shares_outstanding": denominator} if shares else {})},
         )
         for index, (symbol, denominator) in enumerate((("AAA", 1_000_000), ("BBB", 500_000)))
@@ -124,7 +125,7 @@ def quote_event(minute: int, *, shares: bool = True) -> QuoteAcquisitionEvent:
 
 def make_controller(
     *, shares: bool = True, candles: bool = True, gap: bool = False,
-    live: bool = False,
+    live: bool = False, quote_events=None,
 ) -> QuoteDashboardReplayController:
     events = (
         MembershipRevisionEvent(SamplingHierarchyRevision(
@@ -132,8 +133,9 @@ def make_controller(
             uni_symbols=("AAA", "BBB"), focus_symbols=("AAA", "BBB"),
             hot_symbols=(), source="synthetic indicator test",
         )),
-        quote_event(31, shares=shares),
-        quote_event(36, shares=shares),
+        *(quote_events if quote_events is not None else (
+            quote_event(31, shares=shares), quote_event(36, shares=shares),
+        )),
     )
     caches = {
         "AAA": source_cache("AAA", starts=(30, 40) if gap else (30, 35)),
@@ -436,6 +438,28 @@ class TestIndicatorDashboard(unittest.TestCase):
         self.assertEqual(find_component(tree, "indicator-rolling-daily-median")["children"], "10,000")
         self.assertIn("mixed-basis approximation", find_component(tree, "indicator-rolling-normalization")["children"])
         self.assertEqual(find_component(tree, "indicator-relative-volume-value")["children"], "—")
+
+
+    def test_expanding_opening_panel_shows_partial_value_and_actual_duration(self):
+        controller = make_controller(candles=False, quote_events=(
+            quote_event(30, second=1), quote_event(30, second=30, volume_offset=500),
+        ))
+        controller.seek(at(9, 30, 30))
+        app = create_quote_dashboard(
+            controller, indicator_session_bounds=(at(9, 30), at(16, 0)),
+            indicator_baseline_lookup=lambda symbol, day: full_day_history_baseline(symbol),
+        )
+        client = app.server.test_client()
+        tree = self.layout(client)
+        self.assertEqual(find_component(tree, "indicator-rolling-quote-volume-value")["children"], "500")
+        self.assertEqual(find_component(tree, "indicator-rolling-quote-daily-ratio-value")["children"], "5%")
+        self.assertEqual(find_component(tree, "indicator-rolling-quote-daily-ratio-status")["children"], "Partial data")
+        self.assertEqual(find_component(tree, "indicator-rolling-actual-span")["children"], "29.000 seconds")
+        self.assertIn("First-observation expansion", find_component(tree, "indicator-rolling-window-mode")["children"])
+        controller.seek(at(9, 30, 1))
+        earlier = self.refresh(app, client).get_json()
+        self.assertEqual(find_component(earlier, "indicator-rolling-quote-volume-status")["children"], "Waiting")
+        self.assertEqual(find_component(earlier, "indicator-rolling-quote-daily-ratio-value")["children"], "—")
 
     def test_mismatched_history_does_not_display_another_symbols_median(self):
         _, client = self.app(

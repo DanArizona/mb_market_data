@@ -2,7 +2,9 @@
 
 An opening-looking quote is provisional evidence, not a certified 09:30
 counter. Otherwise label the delta since the first recorded valid quote.
-Never splice candle volumes or compare this numerator with a candle median.
+Never splice candle volumes into a counter delta. The separate explicitly
+mixed-basis normalization adapter may compare the rolling numerator with a
+prepared candle median; this module supplies only quote-counter results.
 No provider, clock, database or collection access occurs here.
 """
 from __future__ import annotations
@@ -48,19 +50,28 @@ class RollingQuoteWindow:
     start_lag_seconds: float | None
     latest_age_seconds: float | None
     sample_count: int
+    window_mode: str = "none"
 
 
-def _rolling_window(samples, *, instant, closing, seconds, latest_outcome_valid):
+def _rolling_window(samples, *, instant, opening, closing, seconds, latest_outcome_valid):
     """Evaluate already-visible, receipt-sorted samples from one regular session.
 
-    Anchor on the last actual receipt, never interpolate, and check every
-    recorded counter from the reference receipt (including equal-time ties).
-    A reset strictly before that receipt does not poison a later window.
+    Anchor on the last actual receipt. Clamp the ideal start to the session
+    open. While the requested window precedes all observed receipts, expand
+    from the first valid receipt; its provider timestamps may support only a
+    provisional opening reference. Never extrapolate, interpolate, or cross
+    the regular-session boundary. Check all counters from the chosen reference.
     """
     latest = samples[-1]
-    target = latest.received_at_utc - timedelta(seconds=seconds)
+    nominal_start = latest.received_at_utc - timedelta(seconds=seconds)
+    target = max(opening, nominal_start)
     age = (min(instant, closing) - latest.received_at_utc).total_seconds()
     reference = next((s for s in reversed(samples) if s.received_at_utc <= target), None)
+    mode = "rolling"
+    if nominal_start < opening or reference is None:
+        reference = samples[0]
+        mode = ("opening_provisional" if _reference_kind(reference, opening) == "provisional_opening"
+                else "first_observation_expanding")
 
     def result(status, reason, value=None, count=0):
         span = (latest.received_at_utc-reference.received_at_utc).total_seconds() if reference else None
@@ -68,20 +79,26 @@ def _rolling_window(samples, *, instant, closing, seconds, latest_outcome_valid)
         return RollingQuoteWindow(
             result_for(ROLLING_QUOTE_COUNTER_VOLUME, value=value, status=status,
                        reason=reason, through_utc=latest.received_at_utc),
-            seconds, target, reference, latest, span, lag, age, count,
+            seconds, target, reference, latest, span, lag, age, count, mode,
         )
 
-    if reference is None:
-        return result("waiting", "Waiting for a valid quote at or before the requested window start.")
     window = [s for s in samples if s.received_at_utc >= reference.received_at_utc]
-    if target-reference.received_at_utc > ROLLING_BOUNDARY_TOLERANCE:
+    if mode == "rolling" and target-reference.received_at_utc > ROLLING_BOUNDARY_TOLERANCE:
         return result("unavailable", "Window-start quote is more than 5 seconds before the requested boundary.", count=len(window))
     if any(b.value < a.value or
            (b.received_at_utc == a.received_at_utc and b.value != a.value)
            for a, b in zip(window, window[1:])):
         return result("unavailable", "Quote counter decreased or conflicted inside the sampled window.", count=len(window))
+    if latest.received_at_utc <= reference.received_at_utc:
+        return result("waiting", "Waiting for a second distinct valid receipt; no elapsed-window volume is established.",
+                      count=len(window))
     status = "ready"
     reason = "Observed Schwab quote.totalVolume increase between recorded receipts; not independently verified trade volume."
+    if mode == "opening_provisional":
+        reason += " Expanding window from a provisional opening quote; exact opening-counter scope is unverified. Not extrapolated to the requested duration."
+    elif mode == "first_observation_expanding":
+        status = "partial"
+        reason += " Expanding window since the first recorded quote; earlier volume is unknown (late admission or missing opening coverage). Not extrapolated to the requested duration."
     if age > ROLLING_FRESHNESS_TOLERANCE.total_seconds():
         status = "partial"
         reason += " Latest receipt is more than 5 seconds old at the evaluation boundary; showing an earlier window."
@@ -206,7 +223,7 @@ def build_quote_counter_snapshot(
     samples.sort(key=lambda s: (s.received_at_utc, s.available_at_utc, s.acquisition_id))
     reference, latest = samples[0], samples[-1]
     kind = _reference_kind(reference, opening)
-    rolling = _rolling_window(samples, instant=instant, closing=closing,
+    rolling = _rolling_window(samples, instant=instant, opening=opening, closing=closing,
                               seconds=rolling_seconds, latest_outcome_valid=max(outcomes)[2])
     decreases = sum(b.value < a.value for a, b in zip(samples, samples[1:]))
     conflicting = any(a.received_at_utc == b.received_at_utc and a.value != b.value
