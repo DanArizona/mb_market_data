@@ -27,7 +27,8 @@ def _timestamp(value):
 def read_counter_rows(journal, day, symbols):
     sql = """
         SELECT a.acquisition_id, a.channel, a.scheduled_at_utc,
-               a.completed_at_utc, o.response_received_at_utc, o.status, o.realtime,
+               a.completed_at_utc, o.request_started_at_utc, o.response_received_at_utc,
+               o.status, o.realtime,
                o.quote_total_volume, o.quote_time_ms, o.quote_trade_time_ms,
                o.regular_market_trade_time_ms
         FROM quote_observation AS o JOIN quote_acquisition AS a
@@ -42,8 +43,8 @@ def read_counter_rows(journal, day, symbols):
                 for symbol in symbols}
 
 
-def summarize_counter_rows(rows, opening, closing):
-    """Measure recorded endpoints of valid regular-session samples only."""
+def ordered_counter_samples(rows, opening, closing):
+    """Use the same receipt-ordered validity gate in both historical diagnostics."""
     samples = []
     for row in rows:
         if row["status"] != "quote" or row["realtime"] != 1:
@@ -63,6 +64,12 @@ def summarize_counter_rows(rows, opening, closing):
             _provider_time(row["regular_market_trade_time_ms"]),
         ))
     samples.sort(key=lambda s: (s.received_at_utc, s.available_at_utc, s.acquisition_id))
+    return samples
+
+
+def summarize_counter_rows(rows, opening, closing):
+    """Measure recorded endpoints of valid regular-session samples only."""
+    samples = ordered_counter_samples(rows, opening, closing)
     if not samples:
         return {"samples": 0, "opening_lag_seconds": None, "closing_lag_seconds": None,
                 "provisional_opening": False, "decreases": 0, "conflicts": 0,
