@@ -13,6 +13,7 @@ from .indicator_core import (
     IndicatorResult, calculate_regular_session_turnover,
     calculate_regular_session_volume, calculate_relative_regular_session_volume,
     valid_share_count, calculate_rolling_quote_daily_ratio,
+    calculate_overnight_reported_volume, calculate_overnight_share_turnover,
 )
 from .history_stats import DEFINITION_VERSION, BaselinePoint, PreparedBaseline
 from .price_range_indicators import PriceRangeSnapshot, build_price_range_snapshot
@@ -22,6 +23,20 @@ from .quote_volume_indicators import (
 )
 
 UTC = timezone.utc
+
+
+@dataclass(frozen=True, slots=True)
+class OvernightIndicatorSnapshot:
+    volume: IndicatorResult
+    turnover: IndicatorResult
+    window_start_utc: datetime | None
+    window_end_utc: datetime | None
+    supported_through_utc: datetime | None
+    expected_intervals: int | None
+    supported_intervals: int
+    returned_intervals: int
+    omitted_intervals: int | None
+    zero_from_regular_evidence: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +66,7 @@ class VolumeIndicatorSnapshot:
     rolling_daily_ratio: IndicatorResult | None = None
     rolling_daily_point: BaselinePoint | None = None
     price_ranges: PriceRangeSnapshot | None = None
+    overnight: OvernightIndicatorSnapshot | None = None
 
 
 def _utc(value: datetime) -> datetime:
@@ -98,6 +114,76 @@ def _shares_reference(overlay, cutoff):
         reason = ("Latest stated shares-outstanding value is invalid."
                   if shares is None else "")
     return shares, observed, acquisition, reason
+
+
+def _overnight_snapshot(overlay, *, bounds, cutoff, live_mode, shares, shares_reason):
+    """Sum returned same-date preopen bars, independently of regular volume readiness.
+
+    An empty preopen interval becomes zero reported volume only when its
+    entire request range is supported AND a regular bar is already visible.
+    Historical modeled bar availability cannot borrow future nonempty evidence.
+    """
+    start = datetime.combine(overlay.session_date, time.min, ET).astimezone(UTC)
+    opening = bounds[0] if bounds else None
+    expected = (opening-start)//OHLCV_INTERVAL if opening is not None else None
+
+    def assemble(status, reason, *, value=None, through=None, count=0, returned=0,
+                 omitted=None, zero_from_regular=False):
+        volume = calculate_overnight_reported_volume(
+            value, through_utc=through if value is not None else None,
+            status=status, reason=reason,
+        )
+        turnover = calculate_overnight_share_turnover(volume, shares, shares_reason=shares_reason)
+        return OvernightIndicatorSnapshot(
+            volume, turnover, start, opening, through, expected, count, returned,
+            omitted, zero_from_regular,
+        )
+
+    if bounds is None or cutoff.astimezone(ET).date() != overlay.session_date or opening <= start:
+        return assemble("unavailable", "A valid matching session schedule and evaluation date are required.")
+    cache = overlay.cache
+    if cache is None:
+        return assemble("waiting", "Waiting for matching preopen five-minute candle evidence.")
+    if cache.symbol != overlay.symbol or cache.session_date != overlay.session_date:
+        return assemble("unavailable", "The bar dataset does not match the selected symbol and session.")
+    received = _utc(cache.acquired_at_utc)
+    if live_mode and received > cutoff:
+        return assemble("waiting", "The preopen candle dataset had not been received by the evaluation time.")
+    if _utc(cache.request_start_et) > start:
+        return assemble("unavailable", "The request starts after midnight ET; the overnight opening prefix is unknown.")
+    # Cache construction validates candle identity, interval alignment and
+    # uniqueness. Check the supplied projection too, as for regular volume.
+    cache_by_start = {bar.start_et: bar for bar in cache.candles}
+    seen = set()
+    for bar in overlay.candles:
+        if bar.start_et in seen or cache_by_start.get(bar.start_et) != bar:
+            return assemble("unavailable", "Visible bars do not match their source dataset.")
+        seen.add(bar.start_et)
+
+    supported_end = min(cutoff, bounds[1], received, _utc(cache.request_end_et))
+    count = max(0, (min(supported_end, opening)-start)//OHLCV_INTERVAL)
+    through = start + count*OHLCV_INTERVAL
+    if not count:
+        return assemble("waiting", "Waiting for the first supported completed preopen interval.", through=through)
+    visible = tuple(bar for bar in cache.candles if _utc(bar.end_et) <= supported_end)
+    preopen = tuple(bar for bar in visible if start <= _utc(bar.start_et) and _utc(bar.end_et) <= through)
+    full = through == opening
+    regular_visible = any(opening <= _utc(bar.start_et) for bar in visible)
+    if not preopen and not (full and regular_visible):
+        return assemble("waiting", "No returned completed preopen candle or eligible regular-session evidence establishes reported overnight volume.",
+                        through=through, count=count)
+    omitted = count-len(preopen)
+    reason = "Sum of returned completed midnight-to-opening Schwab five-minute candle volumes."
+    if omitted:
+        reason += f" {omitted} omitted preopen interval(s) in the supported range contribute no reported volume under the sparse-candle policy."
+    if not preopen:
+        reason += " Full preopen request coverage and a visible regular-session candle support zero reported overnight volume; exact zero trading is not established."
+    if not full:
+        reason += " Partial accumulation through the supported boundary; full overnight volume is not yet established."
+    return assemble("ready" if full else "partial", reason,
+                    value=sum(bar.volume for bar in preopen), through=through,
+                    count=count, returned=len(preopen), omitted=omitted,
+                    zero_from_regular=not preopen)
 
 
 def _relative_volume(
@@ -224,6 +310,8 @@ def build_volume_indicator_snapshot(
     )
 
     price_ranges = build_price_range_snapshot(overlay, bounds=bounds, cutoff=cutoff)
+    overnight = _overnight_snapshot(overlay, bounds=bounds, cutoff=cutoff, live_mode=live_mode,
+                                    shares=shares, shares_reason=shares_reason)
 
     def assemble(*, total=None, preopen=None, through=None, status="unavailable",
                  reason, count=0, expected=0, missing=(), stale=False, omitted=0):
@@ -247,7 +335,7 @@ def build_volume_indicator_snapshot(
             shares, shares_observed, shares_acquisition, source_id, received,
             policy, count, expected, missing, stale, omitted, total, preopen,
             relative, matched_baseline, baseline_point, quote_counter,
-            rolling_daily_ratio, rolling_daily_point, price_ranges,
+            rolling_daily_ratio, rolling_daily_point, price_ranges, overnight,
         )
 
     if bounds is None:

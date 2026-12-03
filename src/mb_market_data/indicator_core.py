@@ -77,6 +77,16 @@ SESSION_PRICE_RANGE = IndicatorDefinition(
     (SESSION_POSITIVE_RANGE.definition_id, SESSION_NEGATIVE_RANGE.definition_id),
     "pRange or nRange result or its quality changes",
 )
+OVERNIGHT_REPORTED_VOLUME = IndicatorDefinition(
+    "overnight_reported_candle_volume", 1,
+    "Overnight reported volume — midnight to regular open", "shares", (),
+    "Completed preopen candle evidence or its supported boundary changes",
+)
+OVERNIGHT_SHARE_TURNOVER = IndicatorDefinition(
+    "overnight_share_turnover_percent", 1,
+    "Overnight share turnover", "percent", (OVERNIGHT_REPORTED_VOLUME.definition_id,),
+    "Overnight reported volume or visible shares-outstanding reference changes",
+)
 INDICATOR_DEFINITIONS: Mapping[str, IndicatorDefinition] = MappingProxyType({
     definition.definition_id: definition
     for definition in (
@@ -84,6 +94,7 @@ INDICATOR_DEFINITIONS: Mapping[str, IndicatorDefinition] = MappingProxyType({
         RELATIVE_REGULAR_SESSION_VOLUME, QUOTE_COUNTER_VOLUME, QUOTE_COUNTER_TURNOVER,
         ROLLING_QUOTE_COUNTER_VOLUME, ROLLING_QUOTE_DAILY_CANDLE_RATIO,
         SESSION_POSITIVE_RANGE, SESSION_NEGATIVE_RANGE, SESSION_PRICE_RANGE,
+        OVERNIGHT_REPORTED_VOLUME, OVERNIGHT_SHARE_TURNOVER,
     )
 })
 
@@ -383,3 +394,39 @@ def calculate_price_ranges(
         reason = "Coherent positive finite prices with low <= open <= high and finite ranges are required."
     return (result(SESSION_PRICE_RANGE), result(SESSION_POSITIVE_RANGE),
             result(SESSION_NEGATIVE_RANGE))
+
+
+
+def calculate_overnight_reported_volume(
+    volume: int | None, *, through_utc: datetime | None, status: str, reason: str,
+) -> IndicatorResult:
+    """The caller establishes successful acquisition and the sparse-bar policy."""
+    if status in {"waiting", "unavailable"}:
+        volume = None
+    elif isinstance(volume, bool) or not isinstance(volume, int) or volume < 0:
+        volume, status = None, "unavailable"
+        reason = "A nonnegative integer reported overnight volume is required."
+    return result_for(OVERNIGHT_REPORTED_VOLUME, value=volume, status=status,
+                      reason=reason, through_utc=through_utc)
+
+
+def calculate_overnight_share_turnover(
+    volume: IndicatorResult, shares_outstanding: object, *,
+    shares_reason: str = "Shares outstanding must be a positive whole-share value.",
+) -> IndicatorResult:
+    """Indicator #2 consumes the registered midnight-to-open volume primitive."""
+    if (volume.definition_id != OVERNIGHT_REPORTED_VOLUME.definition_id
+            or volume.definition_version != OVERNIGHT_REPORTED_VOLUME.version
+            or volume.unit != "shares"):
+        raise ValueError("Overnight turnover requires the registered overnight volume result")
+    status, reason, value = volume.status, volume.reason, None
+    if status in {"ready", "partial"}:
+        shares = valid_share_count(shares_outstanding)
+        count = valid_volume_count(volume.value)
+        if shares is None or count is None:
+            status = "unavailable"
+            reason = shares_reason if shares is None else "Invalid reported overnight volume."
+        else:
+            value = 100 * count / shares
+    return result_for(OVERNIGHT_SHARE_TURNOVER, value=value, status=status,
+                      reason=reason, through_utc=volume.through_utc)

@@ -131,7 +131,7 @@ def quote_event(minute: int, *, shares: bool = True, second: int = 0, volume_off
 
 def make_controller(
     *, shares: bool = True, candles: bool = True, gap: bool = False,
-    live: bool = False, quote_events=None,
+    live: bool = False, quote_events=None, overnight_fixture=False,
 ) -> QuoteDashboardReplayController:
     events = (
         MembershipRevisionEvent(SamplingHierarchyRevision(
@@ -147,6 +147,12 @@ def make_controller(
         "AAA": source_cache("AAA", starts=(30, 40) if gap else (30, 35)),
         "BBB": source_cache("BBB", volumes=(2_000, 3_000)),
     }
+    if overnight_fixture:
+        caches = {
+            "AAA": source_cache("AAA", starts=(25, 30), volumes=(12000, 100)),
+            "BBB": source_cache("BBB", starts=(25, 30), volumes=(4000, 200)),
+        }
+        caches = {symbol: replace(cache, request_start_et=at(0, 0)) for symbol, cache in caches.items()}
     if live:
         caches["AAA"] = source_cache("AAA", volumes=(100,), starts=(30,), received=at(9, 35, 5))
 
@@ -497,6 +503,29 @@ class TestIndicatorDashboard(unittest.TestCase):
         for key in ("range", "p-range", "n-range"):
             self.assertEqual(find_component(tree, f"indicator-{key}-value")["children"], "—")
         self.assertNotIn("shares outstanding", find_component(tree, "indicator-range-through")["children"])
+
+
+    def test_overnight_card_available_before_regular_candle_and_shared_selection(self):
+        controller = make_controller(overnight_fixture=True)
+        controller.seek(at(9, 31))
+        app, client = self.app(controller)
+        tree = self.layout(client)
+        self.assertEqual(find_component(tree, "indicator-overnight-turnover-value")["children"], "1.2%")
+        self.assertEqual(find_component(tree, "indicator-overnight-volume-value")["children"], "12,000")
+        self.assertEqual(find_component(tree, "indicator-overnight-turnover-status")["children"], "Ready")
+        self.assertEqual(find_component(tree, "indicator-volume-value")["children"], "—")
+        self.assertIn("1 returned / 114 supported / 114 expected", find_component(tree, "indicator-overnight-coverage")["children"])
+        controller.select_overlay_symbol("BBB")
+        switched = self.refresh(app, client, symbol="BBB", symbol_trigger=True).get_json()
+        self.assertEqual(find_component(switched, "indicator-overnight-turnover-value")["children"], "0.8%")
+        self.assertEqual(find_component(switched, "indicator-overnight-volume-value")["children"], "4,000")
+
+    def test_overnight_card_unknown_without_candles(self):
+        _, client = self.app(make_controller(candles=False))
+        tree = self.layout(client)
+        self.assertEqual(find_component(tree, "indicator-overnight-turnover-value")["children"], "—")
+        self.assertEqual(find_component(tree, "indicator-overnight-volume-value")["children"], "—")
+        self.assertEqual(find_component(tree, "indicator-overnight-turnover-status")["children"], "Waiting")
 
     def test_mismatched_history_does_not_display_another_symbols_median(self):
         _, client = self.app(

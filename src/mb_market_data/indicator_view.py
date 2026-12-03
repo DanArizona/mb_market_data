@@ -95,6 +95,55 @@ def _quote_receipt(value):
     return value.astimezone(ET).isoformat(timespec="milliseconds")
 
 
+def _overnight_children(html, snapshot):
+    overnight = snapshot.overnight
+    if overnight is None:
+        return []
+    coverage = (
+        f"{overnight.returned_intervals} returned / {overnight.supported_intervals} supported / "
+        f"{overnight.expected_intervals} expected five-minute intervals"
+        if overnight.expected_intervals is not None else "Unavailable"
+    )
+    omitted = (str(overnight.omitted_intervals) if overnight.omitted_intervals is not None
+               else "Unknown")
+    return [
+        html.H2("Overnight activity"),
+        _result_card(
+            html, key="overnight-turnover", title="#2 · Overnight share turnover",
+            description="Reported completed candles from midnight ET to regular-session opening",
+            formula="100 × overnight reported candle volume / shares outstanding",
+            result=overnight.turnover, percent=True,
+        ),
+        html.Dl([
+            html.Div([html.Dt("Overnight reported volume"),
+                      html.Dd(_value_text(overnight.volume.value), id="indicator-overnight-volume-value")]),
+            html.Div([html.Dt("Premarket coverage"),
+                      html.Dd(coverage, id="indicator-overnight-coverage")]),
+        ], className="indicator-inputs"),
+        html.Details([
+            html.Summary("Overnight volume source and timing details"),
+            html.P(overnight.volume.reason, id="indicator-overnight-volume-reason"),
+            html.Dl([
+                html.Div([html.Dt("Window start"), html.Dd(_time_text(overnight.window_start_utc))]),
+                html.Div([html.Dt("Window end"), html.Dd(_time_text(overnight.window_end_utc))]),
+                html.Div([html.Dt("Supported through"), html.Dd(_time_text(overnight.supported_through_utc))]),
+                html.Div([html.Dt("Omitted intervals"), html.Dd(omitted)]),
+                html.Div([html.Dt("Zero inferred from regular-session evidence"),
+                          html.Dd("Yes — zero reported volume" if overnight.zero_from_regular_evidence else "No")]),
+                html.Div([html.Dt("Shares outstanding"), html.Dd(_value_text(snapshot.shares_outstanding))]),
+                html.Div([html.Dt("Shares observation"), html.Dd(snapshot.shares_acquisition_id or "Unavailable")]),
+                html.Div([html.Dt("Shares observed"), html.Dd(_time_text(snapshot.shares_observed_at_utc))]),
+                html.Div([html.Dt("OHLCV received"), html.Dd(_time_text(snapshot.source_received_at_utc))]),
+                html.Div([html.Dt("OHLCV source"), html.Dd(snapshot.source_id or "Unavailable")]),
+                html.Div([html.Dt("Availability rule"), html.Dd(snapshot.availability_policy)]),
+                html.Div([html.Dt("Definitions"), html.Dd(
+                    f"{overnight.volume.definition_id} v{overnight.volume.definition_version}; "
+                    f"{overnight.turnover.definition_id} v{overnight.turnover.definition_version}")]),
+            ]),
+        ], className="indicator-source-details"),
+    ]
+
+
 def _price_range_children(html, snapshot):
     prices = snapshot.price_ranges
     if prices is None:
@@ -346,7 +395,7 @@ def volume_indicator_children(
             [
                 html.Div([
                     html.H2(f"Indicators · {snapshot.symbol}", id="indicator-title"),
-                    html.P("Regular-session activity for the displayed chart symbol."),
+                    html.P("Overnight and regular-session activity for the displayed chart symbol."),
                 ]),
                 html.Span(policy_text, id="indicator-mode", className="indicator-mode"),
             ],
@@ -425,4 +474,5 @@ def volume_indicator_children(
         *_quote_counter_children(html, snapshot),
         *_rolling_quote_children(html, snapshot),
         *_price_range_children(html, snapshot),
+        *_overnight_children(html, snapshot),
     ]
