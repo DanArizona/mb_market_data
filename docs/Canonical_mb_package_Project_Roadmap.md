@@ -34,6 +34,8 @@ data check. Automatic scheduling of preparation remains a later integration.
 
 **Focused admission-history update (2026-12-03):** Following offline PASS of the separate next-session rollover (417 workspace + 46 daily-controller/flow tests), the candidate adds an independent optional intraday worker for committed effective Uni additions outside opening r0. Reuse the shared history catalog, conservative daily budget and one-reservation-per-minute pacing; never block membership publication or quote collection. See the [history contract](contracts/Historical_Volume_Reference_2026-11-29.md). Offline and independent live qualification pending. Existing sessions and main unchanged.
 
+**Verification update (2026-12-03):** Both optional automatic historical-reference preparation paths have passed offline qualification at `b02ae1b`: 430 workspace tests and 48 daily-runtime/flow tests. Independent live pilot results remain pending. Proceed to incremental all-symbol indicator calculation while retaining the existing selected-symbol reference path and leaving the running collection untouched.
+
 This is the authoritative high-level project record. Weekly chats—named `week YYYY-MM-DD`—perform detailed planning, implementation, testing, and evidence review. Durable conclusions from those chats should be incorporated here periodically. A weekly plan does not change canonical architecture, status, or priorities until its durable conclusion is promoted into this roadmap.
 
 Status terms used here:
