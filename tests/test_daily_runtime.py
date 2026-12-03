@@ -56,13 +56,15 @@ class RuntimeTests(unittest.TestCase):
         for f in self.root.rglob('*'):
             if f.is_file():self.assertNotIn(canary.encode(),f.read_bytes(),str(f))
     def exercise_controller(self,selection_fails=False,uni_crashes=False,stop_collection=False,post_fails=False,
-                            close_minute=31,ohlcv_status=None,history_delay=None):
+                            close_minute=31,ohlcv_status=None,history_delay=None,admission_mode=None):
         # Shortened logical scenario; process launching is substituted here.
         # Actual child probe process boundary is independently tested above.
         self.plan['closes_at']=self.clock().replace(minute=close_minute,second=0).isoformat()
         self.plan['postclose_delay_seconds']=1;self.plan['postclose_window_seconds']=60
         if history_delay is not None:
             self.plan.update(next_history_max_requests=2,next_history_window_seconds=120)
+        if admission_mode is not None:
+            self.plan['admission_history_max_requests']=2
         launched=[];post_called=[];controller=self
         class Proc:
             pid=100
@@ -102,6 +104,7 @@ class RuntimeTests(unittest.TestCase):
             def terminate(self):self.returncode=-1
         def spawn(role,*a,**k):
             launched.append(role)
+            if role=='admission-history' and admission_mode=='spawn-fails':raise OSError('offline launch failure')
             if stop_collection and role=='uni':(self.state/'stop.request').write_text('test stop collection')
             proc=Proc(role)
             if role=='ohlcv' and ohlcv_status is not None:
@@ -142,6 +145,17 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result['next_history_status']['status'],'INCOMPLETE')
         self.assertEqual(result['next_history_status']['ready_symbols'],1)
         self.assertEqual(result['phase'],'FINISHED_WITH_FINDINGS')
+    def test_admission_history_opt_in_launches_after_open_and_preserves_handoff(self):
+        launched,post,result=self.exercise_controller(close_minute=33,admission_mode='enabled')
+        self.assertEqual(launched,['uni','selection','focus','admission-history','postclose'])
+        self.assertTrue(post)
+        self.assertEqual(result['next_session_status']['status'],'READY')
+    def test_admission_history_spawn_failure_does_not_abort_controller(self):
+        launched,post,result=self.exercise_controller(close_minute=33,admission_mode='spawn-fails')
+        self.assertEqual(launched.count('admission-history'),1)
+        self.assertTrue(post)
+        self.assertEqual(result['services']['admission-history']['status']['state'],'UNAVAILABLE')
+        self.assertEqual(result['next_session_status']['status'],'READY')
     def test_exit_session_cancels_preparation_and_closes_only_owned(self):
         self.state.mkdir(parents=True);atomic_json(self.state/'plan.json',self.plan)
         (self.state/'exit.request').write_text('exit')

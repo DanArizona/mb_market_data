@@ -33,6 +33,7 @@ from .daily_authorization import AuthorizationFailure, failure_report, format_re
 from .daily_hot_seed import configure as configure_hot, validate_seeds, publish_seeds, seed_is_published
 from .daily_attended_auth import attended_prepare
 from .daily_history import configure_next_history, next_history_deadline, prepare_next_history
+from .daily_admission_history import ROLE as ADMISSION_HISTORY, configure_admission_history, cutoff as admission_cutoff
 from . import daily_health
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -340,6 +341,10 @@ def readable_status(value):
     for role,item in value.get('services',{}).items():
         record=item.get('status',{})
         lines.append(role.upper()+': '+str(record.get('state','STARTING'))+' | PID '+str(item.get('pid'))+' | exit '+str(item.get('exit_code')))
+        if role==ADMISSION_HISTORY and record:
+            lines.append('  History reservations: '+str(record.get('request_reservations','?'))+'/'+str(record.get('max_requests','?'))+
+                ' | Ready '+str(record.get('ready_symbols','?'))+' | Pending '+str(len(record.get('pending_symbols',[]))))
+            if record.get('reason') or record.get('error_type'):lines.append('  '+str(record.get('reason') or record.get('error_type')))
         if role=='ohlcv' and record:
             lines.append('  Selected symbol: '+str(record.get('symbol') or 'NONE'))
             saved=record.get('last_success') or {}
@@ -412,6 +417,7 @@ def run_controller(plan,password,*,resume=False):
     monitor=None
     post_started=False;selection_finished=False;stop_collection=False
     roster, history = None, None
+    admission_started=False;admission_launch_error=None
     def status_write(path,payload,*,text=False):
         try:
             (atomic_text if text else atomic_json)(path,payload)
@@ -450,13 +456,15 @@ def run_controller(plan,password,*,resume=False):
                 if health_state.get('owner_pid')==os.getpid():value['monitor_status']=health_state['state'] if monitor.poll() is None else 'EXITED '+str(monitor.returncode)
             except (OSError,ValueError,TypeError,KeyError):pass
         value['services']={}
-        for role in ('membership','nasdaq','ohlcv'):
+        for role in ('membership','nasdaq','ohlcv',ADMISSION_HISTORY):
             proc=tasks.get(role)
             if proc is not None:
                 try:record=read_json(root/role/'status.json')
                 except (OSError,ValueError,TypeError):record={}
                 value['services'][role]={'pid':proc.pid,'exit_code':proc.poll(),
-                    'status':record if record.get('pid')==proc.pid else {}}
+                    'status':record if isinstance(record,dict) and record.get('pid')==proc.pid and (role!=ADMISSION_HISTORY or record.get('owner_pid')==os.getpid()) else {}}
+        if admission_launch_error is not None:
+            value['services'][ADMISSION_HISTORY]={'pid':None,'exit_code':None,'status':{'state':'UNAVAILABLE','error_type':admission_launch_error}}
         value['phase']=collection_phase(value)
         status_write(root/'status.json',value)
         status_write(root/'STATUS.txt',readable_status(value),text=True)
@@ -490,6 +498,21 @@ def run_controller(plan,password,*,resume=False):
             return
         if 'ohlcv' not in tasks:
             tasks['ohlcv']=spawn('ohlcv',plan_file,password,root/'ohlcv.log')
+    def launch_admission_history():
+        nonlocal admission_started,admission_launch_error
+        if admission_started or 'admission_history_max_requests' not in plan or stop_collection:
+            return
+        if not selection_finished or not value['selection_status'].startswith(('READY','DEGRADED')):
+            return
+        if not (root/'selection'/'r1.json').is_file() or not datetime.fromisoformat(plan['opens_at'])<=now()<admission_cutoff(plan):
+            return
+        admission_started=True
+        try:
+            tasks[ADMISSION_HISTORY]=spawn(ADMISSION_HISTORY,plan_file,password,root/(ADMISSION_HISTORY+'.log'))
+        except Exception as error:
+            # Optional worker failure must never abort the daily controller.
+            admission_launch_error=type(error).__name__
+            print('ADMISSION HISTORY LAUNCH UNAVAILABLE:',admission_launch_error,flush=True)
     def launch_channel(channel):
         old=workers.get(channel)
         if old and old['proc'].poll() is None:return
@@ -616,6 +639,7 @@ def run_controller(plan,password,*,resume=False):
                                 launch_channel(channel)
                 launch_services()
                 launch_ohlcv()
+                launch_admission_history()
                 for role in ('membership','nasdaq','ohlcv'):
                     request=root/('restart-'+role+'.request')
                     if request.exists():
@@ -623,6 +647,12 @@ def run_controller(plan,password,*,resume=False):
                 # Post-close is independent of worker success and missing slots.
                 if current>=post_due and not post_started:
                     post_started=True;value['next_session_status']='BUILDING'
+                    # Normally the optional worker exits a minute before close.
+                    # Retire a lingering owned handle without blocking r0.
+                    optional=tasks.get(ADMISSION_HISTORY)
+                    if optional is not None and optional.poll() is None:
+                        try:optional.terminate()
+                        except OSError:print('ADMISSION HISTORY TERMINATE UNAVAILABLE',flush=True)
                     tasks['postclose']=spawn('postclose',plan_file,password,root/'postclose.log')
                 if post_started:
                     proc=tasks['postclose']
@@ -680,6 +710,8 @@ def run_controller(plan,password,*,resume=False):
                 value['workers'][channel].update(pid=item['proc'].pid,exit_code=item['proc'].poll())
             try:value['health']=health_snapshot(plan,workers)
             except Exception:pass
+            if ADMISSION_HISTORY in tasks and ADMISSION_HISTORY in value.get('services',{}):
+                value['services'][ADMISSION_HISTORY]['exit_code']=tasks[ADMISSION_HISTORY].poll()
             value['final_status']=True
             status_write(root/'owner.json',{'pid':os.getpid(),'at':value['at'],'active':False})
             status_write(root/'status.json',value);status_write(root/'STATUS.txt',readable_status(value),text=True)
@@ -745,10 +777,15 @@ def child_main(args):
         if args.role=='controller':return run_controller(plan,password,resume=args.resume)
         if args.role in ('uni','focus','hot'):return run_worker(plan,password,args.role,args.generation,args.owner_pid)
         stop=WorkerControl(root,owner_pid=args.owner_pid,channel=args.role,generation=args.generation,
-            reader=read_json,clock=now,honor_collection_stop=(args.role=='ohlcv'))
+            reader=read_json,clock=now,honor_collection_stop=(args.role in ('ohlcv',ADMISSION_HISTORY)))
         if args.role=='nasdaq':
             from .daily_nasdaq_source import run as source_run
             return source_run(plan,owner_pid=args.owner_pid,stop=stop)
+        if args.role==ADMISSION_HISTORY:
+            from .daily_admission_history import owned_admission_history
+            return owned_admission_history(plan,owner_pid=args.owner_pid,stop=stop,clock=now,
+                client_factory=lambda:BackoffClient(prepared_client(plan,password),
+                    state_path=root/f'{ADMISSION_HISTORY}-api.json',stop_requested=stop))
         client=BackoffClient(prepared_client(plan,password),
             state_path=root/f'{args.role}-api.json' if args.role=='ohlcv' else None,
             stop_requested=stop)
@@ -850,6 +887,8 @@ def main(argv=None):
         p.add_argument('--nasdaq-halts',action='store_true',help='Opt in to paced live Nasdaq LUDP/M admission through shared writer')
         p.add_argument('--overlay-ohlcv',action='store_true',
             help='EXPERIMENTAL opt-in: controller-owned, bounded selected-symbol Schwab 5-minute OHLCV child')
+        p.add_argument('--admission-history-max-requests',type=int,
+            help='EXPERIMENTAL opt-in: current-session references for new Uni extras, one request per minute and durable daily cap')
         p.add_argument('--next-history-max-requests',type=int,
             help='EXPERIMENTAL opt-in: prepare next published Uni history after close, using existing client; bounded application calls and 45-minute close-relative deadline')
         if name=='start':p.add_argument('--live',action='store_true');p.add_argument('--resume',action='store_true')
@@ -878,6 +917,8 @@ def main(argv=None):
         plan=configure_ohlcv(plan)
     if args.next_history_max_requests is not None:
         plan=configure_next_history(plan,args.next_history_max_requests)
+    if args.admission_history_max_requests is not None:
+        plan=configure_admission_history(plan,args.admission_history_max_requests)
     if args.action=='plan' or not args.live:
         print(json.dumps(plan,indent=2));print('PLAN ONLY: no credential prompt, provider, or production writes.');return 0
     validate_start(plan,now=now(),resume=args.resume)
