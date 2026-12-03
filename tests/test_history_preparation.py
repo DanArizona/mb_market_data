@@ -174,6 +174,56 @@ class TestHistoryPreparation(unittest.TestCase):
         self.assertEqual([row["acquisition"] for row in result["rows"]],
                          ["saved", "request_limit", "request_limit"])
 
+
+    def test_borrowed_client_and_progress_preserve_completed_work_on_stop(self):
+        client = Client()
+        updates = []
+        result = self.run_preparation(("AAA", "BBB", "CCC"), fetch_missing=True,
+                                      client_factory=lambda: client, close_client=False,
+                                      progress=updates.append, stop_requested=lambda: bool(updates))
+        self.assertEqual([symbol for symbol, _ in client.calls], ["AAA"])
+        self.assertEqual(client.closed, 0)
+        self.assertEqual(result["result"], "INCOMPLETE")
+        self.assertTrue(result["stopped"])
+        self.assertEqual((result["ready_symbols"], result["processed_symbols"], result["deferred_symbols"]),
+                         (1, 1, 2))
+        self.assertEqual(updates[0]["application_price_history_attempts"], 1)
+        self.assertEqual(updates[0]["ready_symbols"], 1)
+
+    def test_stop_during_spacing_does_not_start_second_provider_call(self):
+        client = Client()
+        cancelled = []
+        result = self.run_preparation(("AAA", "BBB"), fetch_missing=True,
+            client_factory=lambda: client, sleep=lambda seconds: cancelled.append(seconds),
+            stop_requested=lambda: bool(cancelled))
+        self.assertEqual([symbol for symbol, _ in client.calls], ["AAA"])
+        self.assertEqual(client.closed, 1)
+        self.assertTrue(result["stopped"])
+        self.assertEqual(result["application_price_history_attempts"], 1)
+        self.assertEqual(result["deferred_symbols"], 1)
+        self.assertEqual(result["rows"][1]["acquisition"], "cancelled")
+
+    def test_overlapping_preparation_rejected_before_client_factory(self):
+        from mb_market_data.acquisition_health import operation_lock
+        import subprocess, os
+        key = "history-preparation:" + str(self.root.resolve()).casefold()
+        # Same-thread Windows mutexes are recursive. Hold the OS lock in
+        # another process, then verify preparation fails before authentication.
+        script = ('from mb_market_data.acquisition_health import operation_lock; import sys; '
+                  'm=operation_lock(sys.argv[1]); m.__enter__(); print("LOCKED",flush=True); '
+                  'sys.stdin.read(); m.__exit__(None,None,None)')
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        proc = subprocess.Popen([sys.executable, "-B", "-c", script, key], env=env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(proc.stdout.readline().strip(), "LOCKED")
+            factory = Mock(side_effect=AssertionError("no overlapping acquisition"))
+            with self.assertRaises(ValueError):
+                self.run_preparation(fetch_missing=True, client_factory=factory)
+            factory.assert_not_called()
+        finally:
+            proc.communicate("", timeout=10)
+
     def test_known_gaps_do_not_starve_later_symbols_on_bounded_rerun(self):
         incomplete = payload("AAA")
         incomplete["candles"] = incomplete["candles"][:2]

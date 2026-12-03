@@ -32,6 +32,7 @@ from .daily_worker_liveness import OwnerHeartbeatGuard, WorkerControl
 from .daily_authorization import AuthorizationFailure, failure_report, format_report, prepare_client
 from .daily_hot_seed import configure as configure_hot, validate_seeds, publish_seeds, seed_is_published
 from .daily_attended_auth import attended_prepare
+from .daily_history import configure_next_history, next_history_deadline, prepare_next_history
 from . import daily_health
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -315,6 +316,8 @@ def readable_status(value):
            ('Cadence: interleaved-v1 | Hot: operator test seeds' if value.get('hot_activated') else 'Cadence: interleaved-v1 | Hot: not activated by this launcher'),
            'Selection: '+str(value.get('selection_status','WAITING FOR 09:25 ET')),
            'Next r0: '+str(value.get('next_session_status','NOT DUE'))]
+    if 'next_history_status' in value:
+        lines.append('Next history: '+str(value['next_history_status']))
     health=value.get('health',{})
     if health.get('journal_read')=='UNAVAILABLE' or health.get('error_type'):
         lines.append('HEALTH READ UNAVAILABLE: '+str(health.get('journal_error') or health.get('error_type')))
@@ -357,19 +360,58 @@ def readable_status(value):
     return '\n'.join(lines)+'\n'
 
 
+def _owned_postclose_receipt(root, name, *, worker_pid, owner_pid):
+    """An earlier invocation's status cannot extend this child's deadline."""
+    try:
+        receipt = read_json(root / name)
+    except (OSError, ValueError, TypeError):
+        return None
+    if (isinstance(receipt, dict) and receipt.get('worker_pid') == worker_pid
+            and receipt.get('owner_pid') == owner_pid):
+        return receipt
+    return None
+
+
+def _postclose_receipts(root, proc, owner_pid, *, previous=(None,None)):
+    records = []
+    for name, prior in zip(('postclose-status.json', 'next-history-status.json'), previous):
+        receipt = _owned_postclose_receipt(root, name, worker_pid=proc.pid, owner_pid=owner_pid)
+        # Retain a previously verified current-invocation receipt if a brief
+        # filesystem read conflict prevents reading its latest replacement.
+        if (receipt is None and isinstance(prior,dict) and prior.get('worker_pid') == proc.pid
+                and prior.get('owner_pid') == owner_pid):
+            receipt = prior
+        records.append(receipt)
+    return tuple(records)
+
+
+def _r0_ready(receipt):
+    return isinstance(receipt, dict) and receipt.get('status') == 'READY'
+
+
+def _history_final_status(receipt, *, reason):
+    if receipt and receipt.get('status') in ('READY', 'INCOMPLETE'):
+        return receipt
+    return dict(receipt or {}, status='INCOMPLETE', detail=reason)
+
+
 def run_controller(plan,password,*,resume=False):
     root=Path(plan['state_root']);plan_file=root/'plan.json';workers={};tasks={}
     schedule_close=datetime.fromisoformat(plan['closes_at'])
     deadline=datetime.fromisoformat(plan['selection_deadline'])
     post_due=schedule_close+timedelta(seconds=plan['postclose_delay_seconds'])
     post_stop=schedule_close+timedelta(seconds=plan['postclose_window_seconds'])
+    history_enabled='next_history_max_requests' in plan
+    history_stop=next_history_deadline(plan) if history_enabled else post_stop
     value={'session_date':plan['session_date'],'pid':os.getpid(),'phase':'STARTING','implementation':IMPLEMENTATION,
            'selection_status':'WAITING FOR 09:25 ET','next_session_status':'NOT DUE'}
+    if history_enabled:value['next_history_status']='NOT DUE'
     channels=tuple(plan.get('channels',('uni','focus')))
     channel_generations={c:0 for c in channels}
     value['hot_activated']=plan.get('hot_activated',False)
     monitor=None
     post_started=False;selection_finished=False;stop_collection=False
+    roster, history = None, None
     def status_write(path,payload,*,text=False):
         try:
             (atomic_text if text else atomic_json)(path,payload)
@@ -518,7 +560,14 @@ def run_controller(plan,password,*,resume=False):
             while True:
                 current=now()
                 if (root/'exit.request').exists():
-                    value['phase']='EXIT_REQUESTED';value['next_session_status']='CANCELLED BY OPERATOR';break
+                    value['phase']='EXIT_REQUESTED'
+                    if history_enabled and post_started:
+                        roster, history = _postclose_receipts(root, tasks['postclose'], os.getpid(), previous=(roster,history))
+                        value['next_session_status'] = roster if _r0_ready(roster) else 'CANCELLED BY OPERATOR'
+                        value['next_history_status'] = _history_final_status(history, reason='Operator exit requested')
+                    else:
+                        value['next_session_status']='CANCELLED BY OPERATOR'
+                    break
                 if (root/'resume-collection.request').exists():
                     (root/'resume-collection.request').unlink()
                     if current<schedule_close:
@@ -577,15 +626,38 @@ def run_controller(plan,password,*,resume=False):
                     tasks['postclose']=spawn('postclose',plan_file,password,root/'postclose.log')
                 if post_started:
                     proc=tasks['postclose']
-                    if proc.poll() is not None:
-                        receipt=root/'postclose-status.json'
-                        value['next_session_status']=read_json(receipt) if receipt.is_file() else 'INCOMPLETE; inspect postclose.log'
-                        value['phase']='FINISHED' if isinstance(value['next_session_status'],dict) and value['next_session_status'].get('status')=='READY' else 'FINISHED_WITH_FINDINGS'
-                        publish();break
-                    if current>=post_stop:
-                        proc.terminate();proc.wait(timeout=10)
-                        value['next_session_status']='INCOMPLETE; preparation timeout; files preserved'
-                        value['phase']='FINISHED_WITH_FINDINGS';publish();break
+                    if history_enabled:
+                        finished = proc.poll() is not None
+                        roster, history = _postclose_receipts(root, proc, os.getpid(), previous=(roster,history))
+                        if roster is not None:value['next_session_status']=roster
+                        if history is not None:value['next_history_status']=history
+                        # Keep the original deadline until the actual r0 is
+                        # published by this child. Only then grant the history
+                        # phase its own bounded window.
+                        timed_out = current >= (history_stop if _r0_ready(roster) else post_stop)
+                        if finished or timed_out:
+                            if not finished:
+                                proc.terminate();proc.wait(timeout=10)
+                                roster, history = _postclose_receipts(root, proc, os.getpid(), previous=(roster,history))
+                            value['next_session_status'] = (roster if roster is not None else
+                                'INCOMPLETE; preparation timeout; files preserved' if timed_out else
+                                'INCOMPLETE; inspect postclose.log')
+                            value['next_history_status'] = _history_final_status(
+                                history, reason='History deadline; saved evidence retained' if timed_out
+                                else 'History not completed; inspect postclose.log')
+                            value['phase'] = ('FINISHED' if _r0_ready(roster) and
+                                value['next_history_status'].get('status') == 'READY' else 'FINISHED_WITH_FINDINGS')
+                            publish();break
+                    else:
+                        if proc.poll() is not None:
+                            receipt=root/'postclose-status.json'
+                            value['next_session_status']=read_json(receipt) if receipt.is_file() else 'INCOMPLETE; inspect postclose.log'
+                            value['phase']='FINISHED' if _r0_ready(value['next_session_status']) else 'FINISHED_WITH_FINDINGS'
+                            publish();break
+                        if current>=post_stop:
+                            proc.terminate();proc.wait(timeout=10)
+                            value['next_session_status']='INCOMPLETE; preparation timeout; files preserved'
+                            value['phase']='FINISHED_WITH_FINDINGS';publish();break
                 value['phase']=('POST_CLOSE' if current>=schedule_close else
                     'COLLECTION_STOPPED; PREPARATION STILL ARMED' if stop_collection else
                     'COLLECTING' if current>=datetime.fromisoformat(plan['opens_at']) else 'WAITING_FOR_OPEN')
@@ -619,6 +691,54 @@ def run_controller(plan,password,*,resume=False):
     return 0
 
 
+def _run_postclose(client, plan, *, root, owner_pid, stop, clock=now):
+    """Publish roster outcome first, then optional independent history outcome."""
+    enabled = 'next_history_max_requests' in plan
+    identity = {'worker_pid': os.getpid(), 'owner_pid': owner_pid} if enabled else {}
+    try:
+        result = build_next_opening(client, plan, clock=clock)
+        atomic_json(root/'postclose-status.json', dict(result, **identity))
+    except Exception as err:
+        atomic_json(root/'postclose-status.json', dict(identity, status='INCOMPLETE',
+            error_type=type(err).__name__, detail='Review postclose output; old roster and partial evidence retained'))
+        raise
+    if not enabled:
+        return
+
+    def publish(value):
+        atomic_json(root/'next-history-status.json', dict(value, **identity, at=clock().isoformat()))
+
+    def stop_reason():
+        if stop():
+            return 'OWNER_STOP'
+        if client.authorization_required:
+            return 'AUTHORIZATION_REQUIRED'
+        if client.clock() < client.retry_at:
+            return 'PROVIDER_BACKOFF'
+        return None
+
+    try:
+        roster_deadline = datetime.fromisoformat(plan['closes_at']) + timedelta(seconds=plan['postclose_window_seconds'])
+        if clock() >= roster_deadline:
+            publish({'status':'INCOMPLETE','target_session':plan['next_session'],
+                     'detail':'Roster preparation used its original deadline; history not started'})
+            return
+        report = prepare_next_history(client, plan, result, clock=clock,
+                                      stop_reason=stop_reason, progress=publish)
+        report_path = root/'next-history-report.json'
+        atomic_json(report_path, report)
+        summary = {key:report[key] for key in (
+            'target_session','requested_symbols','processed_symbols','ready_symbols',
+            'application_price_history_attempts','max_requests','stop_reason') if key in report}
+        publish(dict(summary,status=report['result'],report_path=str(report_path)))
+    except Exception as error:
+        # Never overwrite a successful r0 receipt with a history error.
+        publish({'status':'INCOMPLETE','target_session':plan['next_session'],
+                 'error_type':type(error).__name__,
+                 'detail':'History preparation incomplete; published roster and saved history retained'})
+        print('NEXT HISTORY INCOMPLETE:',type(error).__name__,flush=True)
+
+
 def child_main(args):
     plan=read_json(args.plan_file);password=None if args.role=='nasdaq' else secret_receive();root=Path(plan['state_root'])
     try:
@@ -649,13 +769,7 @@ def child_main(args):
                         atomic_json(root/'selection'/'hot-seed-validation.json',{'status':'UNAVAILABLE','error_type':type(error).__name__,'requested':plan['hot_seed_symbols']})
                         print('Hot validation unavailable; ranked Focus result retained.',flush=True)
             elif args.role=='postclose':
-                try:
-                    result=build_next_opening(client,plan)
-                    atomic_json(root/'postclose-status.json',result)
-                except Exception as err:
-                    atomic_json(root/'postclose-status.json',{'status':'INCOMPLETE','error_type':type(err).__name__,
-                        'detail':'Review postclose output; old roster and partial evidence retained'})
-                    raise
+                _run_postclose(client,plan,root=root,owner_pid=args.owner_pid,stop=stop,clock=now)
             else:raise ValueError('Unknown role')
         finally:client.close()
         return 0
@@ -736,6 +850,8 @@ def main(argv=None):
         p.add_argument('--nasdaq-halts',action='store_true',help='Opt in to paced live Nasdaq LUDP/M admission through shared writer')
         p.add_argument('--overlay-ohlcv',action='store_true',
             help='EXPERIMENTAL opt-in: controller-owned, bounded selected-symbol Schwab 5-minute OHLCV child')
+        p.add_argument('--next-history-max-requests',type=int,
+            help='EXPERIMENTAL opt-in: prepare next published Uni history after close, using existing client; bounded application calls and 45-minute close-relative deadline')
         if name=='start':p.add_argument('--live',action='store_true');p.add_argument('--resume',action='store_true')
     for name in ('status','watch','stop','exit','restart-uni','restart-focus','restart-hot','restart-membership','restart-nasdaq','restart-ohlcv','resume-collection'):
         p=sub.add_parser(name);p.add_argument('--state-root',type=Path,required=True)
@@ -760,6 +876,8 @@ def main(argv=None):
     if args.overlay_ohlcv:
         from .overlay_ohlcv_worker import configure_ohlcv
         plan=configure_ohlcv(plan)
+    if args.next_history_max_requests is not None:
+        plan=configure_next_history(plan,args.next_history_max_requests)
     if args.action=='plan' or not args.live:
         print(json.dumps(plan,indent=2));print('PLAN ONLY: no credential prompt, provider, or production writes.');return 0
     validate_start(plan,now=now(),resume=args.resume)

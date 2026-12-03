@@ -56,11 +56,13 @@ class RuntimeTests(unittest.TestCase):
         for f in self.root.rglob('*'):
             if f.is_file():self.assertNotIn(canary.encode(),f.read_bytes(),str(f))
     def exercise_controller(self,selection_fails=False,uni_crashes=False,stop_collection=False,post_fails=False,
-                            close_minute=31,ohlcv_status=None):
+                            close_minute=31,ohlcv_status=None,history_delay=None):
         # Shortened logical scenario; process launching is substituted here.
         # Actual child probe process boundary is independently tested above.
         self.plan['closes_at']=self.clock().replace(minute=close_minute,second=0).isoformat()
         self.plan['postclose_delay_seconds']=1;self.plan['postclose_window_seconds']=60
+        if history_delay is not None:
+            self.plan.update(next_history_max_requests=2,next_history_window_seconds=120)
         launched=[];post_called=[];controller=self
         class Proc:
             pid=100
@@ -77,9 +79,24 @@ class RuntimeTests(unittest.TestCase):
                         self.returncode=0
                 if self.role=='uni' and uni_crashes:self.returncode=2
                 if self.role=='postclose':
-                    post_called.append(controller.clock())
-                    atomic_json(controller.state/'postclose-status.json',{'status':'INCOMPLETE' if post_fails else 'READY'})
-                    self.returncode=2 if post_fails else 0
+                    if history_delay is None:
+                        post_called.append(controller.clock())
+                        atomic_json(controller.state/'postclose-status.json',{'status':'INCOMPLETE' if post_fails else 'READY'})
+                        self.returncode=2 if post_fails else 0
+                    else:
+                        identity={'worker_pid':self.pid,'owner_pid':os.getpid()}
+                        if not post_called:
+                            post_called.append(controller.clock())
+                            atomic_json(controller.state/'postclose-status.json',
+                                        dict(identity,status='INCOMPLETE' if post_fails else 'READY',membership_published=not post_fails))
+                        if post_fails:
+                            self.returncode=2
+                        else:
+                            elapsed=(controller.clock()-post_called[0]).total_seconds()
+                            finished=elapsed>=history_delay
+                            atomic_json(controller.state/'next-history-status.json',
+                                        dict(identity,status='READY' if finished else 'RUNNING',ready_symbols=2 if finished else 1))
+                            if finished:self.returncode=0
                 return self.returncode
             def wait(self,timeout=None):self.returncode=self.returncode or 0;return self.returncode
             def terminate(self):self.returncode=-1
@@ -112,6 +129,19 @@ class RuntimeTests(unittest.TestCase):
     def test_postclose_failure_not_reported_as_ready(self):
         launched,post,result=self.exercise_controller(post_fails=True)
         self.assertEqual(result['next_session_status']['status'],'INCOMPLETE')
+    def test_history_can_finish_after_original_roster_deadline(self):
+        launched,post,result=self.exercise_controller(history_delay=75)
+        self.assertTrue(post)
+        self.assertEqual(result['next_session_status']['status'],'READY')
+        self.assertEqual(result['next_history_status']['status'],'READY')
+        self.assertEqual(result['phase'],'FINISHED')
+    def test_history_timeout_preserves_published_roster(self):
+        launched,post,result=self.exercise_controller(history_delay=240)
+        self.assertTrue(post)
+        self.assertEqual(result['next_session_status']['status'],'READY')
+        self.assertEqual(result['next_history_status']['status'],'INCOMPLETE')
+        self.assertEqual(result['next_history_status']['ready_symbols'],1)
+        self.assertEqual(result['phase'],'FINISHED_WITH_FINDINGS')
     def test_exit_session_cancels_preparation_and_closes_only_owned(self):
         self.state.mkdir(parents=True);atomic_json(self.state/'plan.json',self.plan)
         (self.state/'exit.request').write_text('exit')

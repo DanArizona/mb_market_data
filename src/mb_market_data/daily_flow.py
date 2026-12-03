@@ -293,6 +293,6 @@ def build_next_opening(client, plan, *, clock=lambda:datetime.now(ET), builder=N
     atomic_json(output/'daily_handoff.json',result)
     store=QuoteObservationStore(journal_path(Path(plan['data_root']),target),session_date=target,schema_version=2)
     store.initialize();store.record_membership_revision(r0)
-    result.update(status='READY',membership_published=True)
+    result.update(status='READY',membership_published=True,opening_content_sha256=r0.content_sha256)
     atomic_json(output/'daily_handoff.json',result)
     return result
