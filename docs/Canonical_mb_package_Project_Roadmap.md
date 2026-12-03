@@ -377,6 +377,8 @@ Near-term work should be handled in small, testable weekly increments—normally
 
 - **Observation Overlay Alerts tab — retained polling warnings (December 2):** deferred GUI enhancement. Keep the independent desktop pop-ups and audible alarms; add read-only live and historical review of saved alert-condition changes, with detection time, affected channel, message and active/cleared state. Do not make operator warnings depend on the Overlay. See the [unified Overlay plan](runbooks/Overlay_Unified_Release_Plan_2026-11-24.md) for the current evidence source and limits.
 
+- **Observation Overlay Find and shared-symbol layout (December 2):** deferred GUI enhancement. Add the operator-designed Find Activity bar item and side panel, remove symbol search from Graph Setups, synchronize Find and Membership selection, and use one selected symbol across Membership, Charts and Indicators. Indicators should show active indicator values for that symbol, with a possible intraday plot of one selected indicator. Detailed Find and plotting behavior remain to be designed. See the [unified Overlay plan](runbooks/Overlay_Unified_Release_Plan_2026-11-24.md).
+
 ### Superseded or rejected directions
 
 - **Using the ToS Watchlist as the primary market-data universe:** superseded. ToS remains a display/execution adapter; Uni acquisition is API-based and independent.
