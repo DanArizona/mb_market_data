@@ -29,3 +29,21 @@ The candidate adds 18 tests (pure math, provenance and eligibility, freshness, s
 ## December 2 — MasterBot offline verification PASS
 
 The operator reported 384/384 tests PASS in 9.821 seconds, zero failures/errors/skips, following the experimental implementation checkpoint `eedd70be3745743e7d3eca53cb8909ca79c97405`. Dash 2.18.2, Plotly 6.5.2, dashing environment in the independent `mb_indicator1_qa_20261201` workspace. Real provider calls and production changes false. The original integration source inventory is not reasserted; desktop visual verification remains false. The new range calculation, quote adapter, quality and causal-boundary tests and dashboard tests passed with the prior suite. Genuine saved-session display and comparison with regular-session candle extrema remain pending. No provider field-scope qualification, live desktop result or production authorization is inferred from this verification.
+
+## December 2 — Saved-session desktop demonstration
+
+The operator supplied screenshots for the November 30 MSFT Historical workspace at Seek 09:35:00 ET (paused evaluation 09:35:00.999 ET). All three price-range cards were Ready and labeled experimental, with quote receipt displayed at 09:35:00 ET.
+
+The first completed regular-session candle (09:30–09:35 ET) had open 494.00, high 495.10, low 492.40, close 492.6118 and volume 789,245. Independent calculation from the candle open/high/low produces:
+
+| Indicator | Calculated from candle (%) | Displayed quote-based indicator (%) |
+| --- | ---: | ---: |
+| Range | 0.5465587045 | 0.5466 |
+| pRange | 0.2226720648 | 0.2227 |
+| nRange | 0.3238866397 | 0.3239 |
+
+All three agree to four displayed decimal places. This establishes the genuine saved-session visual demonstration and an encouraging aligned comparison of the normalized price ranges. The price range source/timing details were collapsed in the screenshot; the exact raw quote O/H/L triple and acquisition provenance were not independently inspected. Thus the comparison does not establish exact equality of the three underlying prices or prove that the provider fields always exclude extended-hours activity. Broader source-scope checks and live/late-admission demonstrations remain pending. Do not require another historical visual exercise before the next indicator.
+
+The same screenshot also shows Indicator #1 Ready at 0.9887% with 120,150 shares over a 62.210-second observed window and 12,152,586 historical daily candle median (30/30 sessions). Existing mathematical and data-quality policies remain unchanged.
+
+No executable code changes. No additional provider requests or production deployment. The next original indicator is #2, Overnight share turnover; its precise overnight interval and volume-source policy still require agreement.
