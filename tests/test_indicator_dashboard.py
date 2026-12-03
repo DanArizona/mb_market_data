@@ -572,15 +572,33 @@ class TestIndicatorDashboard(unittest.TestCase):
             indicator_baseline_lookup=lambda symbol, day: full_day_history_baseline(symbol),
         )
         client = app.server.test_client()
-        tree = self.refresh(app, client, rolling_seconds=300, window_trigger=True).get_json()
+        # The fixture seeks to 09:40 with its latest quote at 09:36.
+        # A valid five-minute counter delta remains displayable but stale.
+        response = self.refresh(app, client, rolling_seconds=300, window_trigger=True)
+        self.assertEqual(response.status_code, 200)
+        tree = response.get_json()
         self.assertEqual(find_component(tree, "indicator-summary-1-value")["children"], "5%")
-        self.assertEqual(find_component(tree, "indicator-summary-1-status")["children"], "Ready")
+        self.assertEqual(find_component(tree, "indicator-summary-1-status")["children"], "Partial data")
+        self.assertEqual(find_component(tree, "indicator-rolling-quote-daily-ratio-status")["children"], "Partial data")
+        self.assertIn("Latest receipt is more than 5 seconds old",
+                      find_component(tree, "indicator-summary-1-status")["title"])
         self.assertEqual(find_component(tree, "indicator-summary-2-value")["children"], "—")
         self.assertEqual(find_component(tree, "indicator-summary-2-status")["children"], "Waiting")
+        copied = find_component(tree, "indicator-copy-snapshot")["content"]
+        self.assertIn("1 | Short-term normalized volume | 5% | Partial data", copied)
+        self.assertIn("Latest receipt is more than 5 seconds old", copied)
+        self.assertIn("Experimental: #1 mixed quote/candle basis", copied)
+
+        # Seek to the same latest receipt: arithmetic unchanged, quality Ready.
+        controller.seek(at(9, 36))
+        response = self.refresh(app, client, rolling_seconds=300, window_trigger=True)
+        self.assertEqual(response.status_code, 200)
+        fresh = response.get_json()
+        self.assertEqual(find_component(fresh, "indicator-summary-1-value")["children"], "5%")
+        self.assertEqual(find_component(fresh, "indicator-summary-1-status")["children"], "Ready")
+        self.assertEqual(find_component(fresh, "indicator-rolling-quote-daily-ratio-status")["children"], "Ready")
         self.assertIn("1 | Short-term normalized volume | 5% | Ready",
-                      find_component(tree, "indicator-copy-snapshot")["content"])
-        self.assertIn("Experimental: #1 mixed quote/candle basis",
-                      find_component(tree, "indicator-copy-snapshot")["content"])
+                      find_component(fresh, "indicator-copy-snapshot")["content"])
 
     def test_mismatched_history_does_not_display_another_symbols_median(self):
         _, client = self.app(
