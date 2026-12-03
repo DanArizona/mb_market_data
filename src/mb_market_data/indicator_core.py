@@ -61,12 +61,29 @@ ROLLING_QUOTE_DAILY_CANDLE_RATIO = IndicatorDefinition(
     "fraction", (ROLLING_QUOTE_COUNTER_VOLUME.definition_id,),
     "Rolling quote-counter result or prepared daily candle median changes",
 )
+SESSION_POSITIVE_RANGE = IndicatorDefinition(
+    "session_positive_price_range_percent", 1,
+    "pRange — upward price excursion", "percent", (),
+    "Coherent eligible quote opening/high/low price reference or its quality changes",
+)
+SESSION_NEGATIVE_RANGE = IndicatorDefinition(
+    "session_negative_price_range_percent", 1,
+    "nRange — downward price excursion", "percent", (),
+    "Coherent eligible quote opening/high/low price reference or its quality changes",
+)
+SESSION_PRICE_RANGE = IndicatorDefinition(
+    "session_price_range_percent", 1,
+    "Range — total price excursion", "percent",
+    (SESSION_POSITIVE_RANGE.definition_id, SESSION_NEGATIVE_RANGE.definition_id),
+    "pRange or nRange result or its quality changes",
+)
 INDICATOR_DEFINITIONS: Mapping[str, IndicatorDefinition] = MappingProxyType({
     definition.definition_id: definition
     for definition in (
         REGULAR_SESSION_VOLUME, REGULAR_SESSION_TURNOVER,
         RELATIVE_REGULAR_SESSION_VOLUME, QUOTE_COUNTER_VOLUME, QUOTE_COUNTER_TURNOVER,
         ROLLING_QUOTE_COUNTER_VOLUME, ROLLING_QUOTE_DAILY_CANDLE_RATIO,
+        SESSION_POSITIVE_RANGE, SESSION_NEGATIVE_RANGE, SESSION_PRICE_RANGE,
     )
 })
 
@@ -315,3 +332,54 @@ def calculate_rolling_quote_daily_ratio(
                   "Experimental mixed-basis approximation: rolling quote-counter increase / "
                   "median full regular-session five-minute candle volume over 30 prior sessions. "
                   + rolling_volume.reason)
+
+
+def normalize_price_triplet(open_price, high_price, low_price) -> tuple[float, float, float] | None:
+    """Validate one coherent positive finite opening/high/low price snapshot."""
+    values = (open_price, high_price, low_price)
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in values):
+        return None
+    try:
+        opening, high, low = (float(v) for v in values)
+    except (ValueError, OverflowError):
+        return None
+    if not all(math.isfinite(v) and v > 0 for v in (opening, high, low)):
+        return None
+    if not low <= opening <= high:
+        return None
+    return opening, high, low
+
+
+def calculate_price_ranges(
+    open_price, high_price, low_price, *, through_utc: datetime | None,
+    status: str = "ready", reason: str = "Calculated from one coherent price snapshot.",
+) -> tuple[IndicatorResult, IndicatorResult, IndicatorResult]:
+    """Return (Range, pRange, nRange), all in percentage units.
+
+    pRange and nRange share one price reference; Range consumes their sum.
+    The caller establishes the data source and availability. Never synthesize
+    a missing or inconsistent open/high/low from other quotes.
+    """
+    if status not in {"ready", "partial", "waiting", "unavailable"}:
+        raise ValueError("Unknown indicator status")
+
+    def result(definition, value=None):
+        return result_for(definition, value=value, status=status, reason=reason,
+                          through_utc=through_utc)
+
+    if status in {"ready", "partial"}:
+        triplet = normalize_price_triplet(open_price, high_price, low_price)
+        if triplet is not None:
+            opening, high, low = triplet
+            positive = 100 * ((high - opening) / opening)
+            negative = 100 * ((opening - low) / opening)
+            combined = positive + negative
+            if all(math.isfinite(v) for v in (positive, negative, combined)):
+                p = result(SESSION_POSITIVE_RANGE, positive)
+                n = result(SESSION_NEGATIVE_RANGE, negative)
+                total = result(SESSION_PRICE_RANGE, p.value + n.value)
+                return total, p, n
+        status = "unavailable"
+        reason = "Coherent positive finite prices with low <= open <= high and finite ranges are required."
+    return (result(SESSION_PRICE_RANGE), result(SESSION_POSITIVE_RANGE),
+            result(SESSION_NEGATIVE_RANGE))

@@ -561,3 +561,7 @@ Their existence does not establish account entitlement or project integration.
 - **S5:** [Massive: custom aggregate bars](https://massive.com/docs/rest/stocks/aggregates/custom-bars).
 - **S6:** [Massive: stock flat-file overview](https://massive.com/docs/flat-files/stocks/overview).
 - **S7:** [Scikit-learn: common pitfalls and data leakage](https://scikit-learn.org/stable/common_pitfalls.html).
+
+## December 2 — make-like dependency resolution direction
+
+The operator compared the future indicator dependency resolver to GNU make. Retain the conceptual analogy: targets are indicator results, prerequisites are reusable versioned inputs/results, shared prerequisites are evaluated once, and a dependency execution plan is rebuilt only when the active indicator set or configuration changes. Python's standard-library graphlib.TopologicalSorter is a possible building block for later cycle detection/topological ordering; no general resolver is implemented in this increment. Per-symbol/session/parameter/version identity, availability and incremental invalidation remain domain-specific responsibilities. The first explicit range composition is documented in [Price Range Indicators](Price_Range_Indicators_2026-12-02.md). Do not make automatic acquisition or arbitrary user-defined functions a prerequisite for the initial eight indicators.

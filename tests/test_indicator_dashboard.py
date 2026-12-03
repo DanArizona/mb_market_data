@@ -98,7 +98,7 @@ def source_cache(
     )
 
 
-def quote_event(minute: int, *, shares: bool = True, second: int = 0, volume_offset: int = 0) -> QuoteAcquisitionEvent:
+def quote_event(minute: int, *, shares: bool = True, second: int = 0, volume_offset: int = 0, price_ranges=None) -> QuoteAcquisitionEvent:
     completed = at(9, minute, second)
     identity = str(minute) if not second else f"{minute}-{second}"
     scheduled = completed - timedelta(milliseconds=200)
@@ -117,7 +117,13 @@ def quote_event(minute: int, *, shares: bool = True, second: int = 0, volume_off
             response_received_at_utc=completed,
             values={"quote_last_price": 10.25, "realtime": 1,
                     "quote_total_volume": 1000 + volume_offset + (minute - 31) * (100 if symbol == "AAA" else 200),
-                    **({"shares_outstanding": denominator} if shares else {})},
+                    **({"shares_outstanding": denominator} if shares else {}),
+                    **({"quote_open_price": price_ranges[symbol][0],
+                        "quote_high_price": price_ranges[symbol][1],
+                        "quote_low_price": price_ranges[symbol][2],
+                        "quote_time_ms": int(completed.timestamp()*1000),
+                        "regular_market_trade_time_ms": int(completed.timestamp()*1000)}
+                       if price_ranges is not None else {})},
         )
         for index, (symbol, denominator) in enumerate((("AAA", 1_000_000), ("BBB", 500_000)))
     ))
@@ -460,6 +466,37 @@ class TestIndicatorDashboard(unittest.TestCase):
         earlier = self.refresh(app, client).get_json()
         self.assertEqual(find_component(earlier, "indicator-rolling-quote-volume-status")["children"], "Waiting")
         self.assertEqual(find_component(earlier, "indicator-rolling-quote-daily-ratio-value")["children"], "—")
+
+
+    def test_price_ranges_follow_shared_symbol_and_backward_seek_without_candles(self):
+        controller = make_controller(candles=False, quote_events=(
+            quote_event(31, price_ranges={"AAA": (10, 11, 9), "BBB": (20, 21, 18)}),
+            quote_event(36, price_ranges={"AAA": (10, 13, 8), "BBB": (20, 24, 18)}),
+        ))
+        controller.seek(at(9, 36))
+        app, client = self.app(controller)
+        tree = self.layout(client)
+        self.assertEqual(find_component(tree, "indicator-range-value")["children"], "50%")
+        self.assertEqual(find_component(tree, "indicator-p-range-value")["children"], "30%")
+        self.assertEqual(find_component(tree, "indicator-n-range-value")["children"], "20%")
+        self.assertEqual(find_component(tree, "indicator-range-status")["children"], "Ready")
+        self.assertIn("experimental", find_component(tree, "indicator-range-reason")["children"].lower())
+        self.assertEqual(find_component(tree, "indicator-volume-value")["children"], "—")
+        controller.select_overlay_symbol("BBB")
+        switched = self.refresh(app, client, symbol="BBB", symbol_trigger=True).get_json()
+        self.assertEqual(find_component(switched, "indicator-range-value")["children"], "30%")
+        self.assertEqual(find_component(switched, "indicator-p-range-value")["children"], "20%")
+        self.assertEqual(find_component(switched, "indicator-n-range-value")["children"], "10%")
+        controller.seek(at(9, 31))
+        earlier = self.refresh(app, client, symbol="BBB").get_json()
+        self.assertEqual(find_component(earlier, "indicator-range-value")["children"], "15%")
+
+    def test_price_range_cards_do_not_fabricate_missing_open(self):
+        _, client = self.app(make_controller(candles=False))
+        tree = self.layout(client)
+        for key in ("range", "p-range", "n-range"):
+            self.assertEqual(find_component(tree, f"indicator-{key}-value")["children"], "—")
+        self.assertNotIn("shares outstanding", find_component(tree, "indicator-range-through")["children"])
 
     def test_mismatched_history_does_not_display_another_symbols_median(self):
         _, client = self.app(

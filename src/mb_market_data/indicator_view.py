@@ -42,6 +42,7 @@ def _result_card(
     html: Any, *, key: str, title: str, description: str, formula: str,
     result: Any, percent: bool = False, multiple: bool = False,
     through_label: str = "Volume through ", unit_label: str | None = None,
+    missing_through_label: str = "Volume boundary unavailable",
 ) -> Any:
     value = result.value
     if percent and result.unit == "fraction" and value is not None:
@@ -76,7 +77,7 @@ def _result_card(
             ),
             html.P(
                 through_label + _time_text(result.through_utc)
-                if result.through_utc else "Volume boundary unavailable",
+                if result.through_utc else missing_through_label,
                 id=f"indicator-{key}-through",
                 className="indicator-through",
             ),
@@ -92,6 +93,54 @@ def _quote_receipt(value):
     if value is None:
         return "Unavailable"
     return value.astimezone(ET).isoformat(timespec="milliseconds")
+
+
+def _price_range_children(html, snapshot):
+    prices = snapshot.price_ranges
+    if prices is None:
+        return []
+    ref = prices.reference
+
+    def card(key, title, description, formula, result):
+        return _result_card(
+            html, key=key, title=title, description=description, formula=formula,
+            result=result, percent=True, unit_label="of opening price",
+            through_label="Quote received ", missing_through_label="Quote receipt unavailable",
+        )
+
+    details = [
+        ("Price basis", "Schwab quote.openPrice/highPrice/lowPrice — experimental"),
+        ("Opening price", _value_text(ref.open_price) if ref else "Unavailable"),
+        ("Session high (provider reported)", _value_text(ref.high_price) if ref else "Unavailable"),
+        ("Session low (provider reported)", _value_text(ref.low_price) if ref else "Unavailable"),
+        ("Reference receipt", _quote_receipt(ref.received_at_utc) if ref else "Unavailable"),
+        ("Acquisition available", _quote_receipt(ref.available_at_utc) if ref else "Unavailable"),
+        ("Provider quote time", _quote_receipt(ref.quote_time_utc) if ref else "Unavailable"),
+        ("Regular-market trade time", _quote_receipt(ref.regular_trade_time_utc) if ref else "Unavailable"),
+        ("Reference acquisition", f"{ref.channel}: {ref.acquisition_id}" if ref else "Unavailable"),
+        ("Reference age at session boundary",
+         f"{prices.age_seconds:.3f} seconds" if prices.age_seconds is not None else "Unavailable"),
+        ("Freshness allowance", f"{ref.freshness_seconds} seconds" if ref else "Unavailable"),
+        ("Definitions", "; ".join(f"{r.definition_id} v{r.definition_version}"
+                                  for r in (prices.range, prices.p_range, prices.n_range))),
+    ]
+    return [
+        html.H2("Price range indicators (experimental)"),
+        html.P(
+            "One coherent real-time quote price reference. Provider regular-session scope "
+            "is not yet independently verified. No historical volume reference or current "
+            "five-minute candle is required.", className="indicator-explanation",
+        ),
+        html.Div([
+            card("range", "#6 · Range", "Total price excursion", "100 × (high − low) / open; pRange + nRange", prices.range),
+            card("p-range", "#7 · pRange", "Maximum upward excursion", "100 × (high − open) / open", prices.p_range),
+            card("n-range", "#8 · nRange", "Maximum downward excursion (positive magnitude)", "100 × (open − low) / open", prices.n_range),
+        ], className="indicator-cards"),
+        html.Details([
+            html.Summary("Price range source and timing details"),
+            html.Dl([html.Div([html.Dt(label), html.Dd(value)]) for label, value in details]),
+        ], className="indicator-source-details"),
+    ]
 
 
 def _rolling_quote_children(html, snapshot):
@@ -375,4 +424,5 @@ def volume_indicator_children(
         ),
         *_quote_counter_children(html, snapshot),
         *_rolling_quote_children(html, snapshot),
+        *_price_range_children(html, snapshot),
     ]

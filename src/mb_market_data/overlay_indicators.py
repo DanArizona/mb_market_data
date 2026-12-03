@@ -15,6 +15,7 @@ from .indicator_core import (
     valid_share_count, calculate_rolling_quote_daily_ratio,
 )
 from .history_stats import DEFINITION_VERSION, BaselinePoint, PreparedBaseline
+from .price_range_indicators import PriceRangeSnapshot, build_price_range_snapshot
 from .observation_overlay import ET, OHLCV_INTERVAL, ObservationOverlayData
 from .quote_volume_indicators import (
     DEFAULT_ROLLING_SECONDS, QuoteCounterSnapshot, build_quote_counter_snapshot,
@@ -49,6 +50,7 @@ class VolumeIndicatorSnapshot:
     quote_counter: QuoteCounterSnapshot | None = None
     rolling_daily_ratio: IndicatorResult | None = None
     rolling_daily_point: BaselinePoint | None = None
+    price_ranges: PriceRangeSnapshot | None = None
 
 
 def _utc(value: datetime) -> datetime:
@@ -221,6 +223,8 @@ def build_volume_indicator_snapshot(
         shares_reason=shares_reason, rolling_seconds=rolling_seconds,
     )
 
+    price_ranges = build_price_range_snapshot(overlay, bounds=bounds, cutoff=cutoff)
+
     def assemble(*, total=None, preopen=None, through=None, status="unavailable",
                  reason, count=0, expected=0, missing=(), stale=False, omitted=0):
         volume = calculate_regular_session_volume(
@@ -243,7 +247,7 @@ def build_volume_indicator_snapshot(
             shares, shares_observed, shares_acquisition, source_id, received,
             policy, count, expected, missing, stale, omitted, total, preopen,
             relative, matched_baseline, baseline_point, quote_counter,
-            rolling_daily_ratio, rolling_daily_point,
+            rolling_daily_ratio, rolling_daily_point, price_ranges,
         )
 
     if bounds is None:
