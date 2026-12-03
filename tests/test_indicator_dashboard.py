@@ -527,6 +527,61 @@ class TestIndicatorDashboard(unittest.TestCase):
         self.assertEqual(find_component(tree, "indicator-overnight-volume-value")["children"], "—")
         self.assertEqual(find_component(tree, "indicator-overnight-turnover-status")["children"], "Waiting")
 
+
+    def test_compact_summary_contains_all_eight_and_keeps_details_collapsed(self):
+        _, client = self.app(make_controller(overnight_fixture=True))
+        tree = self.layout(client)
+        summary = find_component(tree, "indicator-summary-table")
+        self.assertIsNotNone(summary)
+        for number in range(1, 9):
+            self.assertIsNotNone(find_component(summary, f"indicator-summary-{number}-value"))
+            self.assertIsNotNone(find_component(summary, f"indicator-summary-{number}-status"))
+            self.assertIsNotNone(find_component(summary, f"indicator-summary-{number}-through"))
+        self.assertEqual(find_component(summary, "indicator-summary-2-value")["children"], "1.2%")
+        self.assertEqual(find_component(summary, "indicator-summary-3-value")["children"], "100 shares")
+        self.assertEqual(find_component(summary, "indicator-summary-3-through")["children"], "09:35:00")
+        detailed = find_component(tree, "indicator-full-details")
+        self.assertFalse(detailed.get("open", False))
+        self.assertEqual(find_component(detailed, "indicator-overnight-volume-value")["children"], "12,000")
+        self.assertFalse(find_component(tree, "indicator-auxiliary-summary").get("open", False))
+        self.assertIsNotNone(find_component(tree, "indicator-summary-3a-value"))
+
+    def test_compact_copy_snapshot_follows_symbol_and_evaluation_boundary(self):
+        controller = make_controller(overnight_fixture=True)
+        app, client = self.app(controller)
+        initial = self.layout(client)
+        copied = find_component(initial, "indicator-copy-snapshot")["content"]
+        self.assertIn("INDICATOR SNAPSHOT | AAA |", copied)
+        self.assertIn("2 | Overnight share turnover | 1.2% | Ready", copied)
+        self.assertIn("Overnight volume: 12,000", copied)
+        self.assertIn("Shares outstanding: 1,000,000", copied)
+        controller.select_overlay_symbol("BBB")
+        controller.seek(at(9, 35))
+        tree = self.refresh(app, client, symbol="BBB", symbol_trigger=True).get_json()
+        copied = find_component(tree, "indicator-copy-snapshot")["content"]
+        self.assertIn("INDICATOR SNAPSHOT | BBB |", copied)
+        self.assertIn("Evaluated ET: 2026-11-27T09:35:00", copied)
+        self.assertIn("2 | Overnight share turnover | 0.8% | Ready", copied)
+        self.assertIn("Overnight volume: 4,000", copied)
+        self.assertNotIn("Overnight volume: 12,000", copied)
+
+    def test_compact_summary_percent_conversion_and_unknown_quality(self):
+        controller = make_controller(candles=False)
+        app = create_quote_dashboard(
+            controller, indicator_session_bounds=(at(9, 30), at(16, 0)),
+            indicator_baseline_lookup=lambda symbol, day: full_day_history_baseline(symbol),
+        )
+        client = app.server.test_client()
+        tree = self.refresh(app, client, rolling_seconds=300, window_trigger=True).get_json()
+        self.assertEqual(find_component(tree, "indicator-summary-1-value")["children"], "5%")
+        self.assertEqual(find_component(tree, "indicator-summary-1-status")["children"], "Ready")
+        self.assertEqual(find_component(tree, "indicator-summary-2-value")["children"], "—")
+        self.assertEqual(find_component(tree, "indicator-summary-2-status")["children"], "Waiting")
+        self.assertIn("1 | Short-term normalized volume | 5% | Ready",
+                      find_component(tree, "indicator-copy-snapshot")["content"])
+        self.assertIn("Experimental: #1 mixed quote/candle basis",
+                      find_component(tree, "indicator-copy-snapshot")["content"])
+
     def test_mismatched_history_does_not_display_another_symbols_median(self):
         _, client = self.app(
             make_controller(), indicator_baseline_lookup=lambda symbol, day: history_baseline("BBB"),

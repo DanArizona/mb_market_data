@@ -204,3 +204,88 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Compact default: one evaluated generation, with existing detail panels retained. */
+.indicator-compact-summary {
+  margin-top: 0.65rem;
+}
+.indicator-summary-heading,
+.indicator-copy-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.indicator-summary-heading h3 {
+  margin: 0.3rem 0;
+  font-size: 0.95rem;
+}
+.indicator-copy-action {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.indicator-copy-control {
+  color: var(--ink);
+  font-size: 1rem;
+  cursor: pointer;
+}
+.indicator-summary-scroll {
+  overflow-x: auto;
+}
+.indicator-summary-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+.indicator-summary-table th,
+.indicator-summary-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 0.35rem 0.55rem;
+  text-align: left;
+}
+.indicator-summary-table th {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.indicator-summary-table th:nth-child(3),
+.indicator-summary-table .indicator-summary-number {
+  text-align: right;
+  white-space: nowrap;
+  font-weight: 650;
+}
+.indicator-summary-table td:first-child,
+.indicator-summary-boundary {
+  white-space: nowrap;
+  color: var(--muted);
+}
+.indicator-summary-status {
+  color: var(--amber);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+.indicator-summary-status-ready {
+  color: var(--sea);
+}
+.indicator-summary-note {
+  margin: 0.4rem 0;
+  color: var(--muted);
+  font-size: 0.73rem;
+}
+.indicator-summary-auxiliary,
+.indicator-full-details {
+  margin-top: 0.65rem;
+  border-top: 1px solid var(--line);
+  padding-top: 0.55rem;
+}
+.indicator-summary-auxiliary > summary,
+.indicator-full-details > summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  color: var(--ink);
+}
+.indicator-full-details-body {
+  margin-top: 0.65rem;
+}

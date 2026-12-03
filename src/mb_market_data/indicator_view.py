@@ -1,4 +1,4 @@
-"""Presentation of the first composed volume indicators; no acquisition or state."""
+"""Compact and detailed selected-symbol indicator presentation; no acquisition or state."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from mb_market_data.indicator_core import IndicatorResult
 from mb_market_data.overlay_indicators import VolumeIndicatorSnapshot
 
 
@@ -38,15 +39,21 @@ def _value_text(
     return f"{value:,}"
 
 
+def _result_value_text(result: IndicatorResult | None, *, percent=False, multiple=False) -> str:
+    if result is None:
+        return "—"
+    value = result.value
+    if percent and result.unit == "fraction" and value is not None:
+        value *= 100
+    return _value_text(value, percent=percent, multiple=multiple)
+
+
 def _result_card(
     html: Any, *, key: str, title: str, description: str, formula: str,
     result: Any, percent: bool = False, multiple: bool = False,
     through_label: str = "Volume through ", unit_label: str | None = None,
     missing_through_label: str = "Volume boundary unavailable",
 ) -> Any:
-    value = result.value
-    if percent and result.unit == "fraction" and value is not None:
-        value *= 100
     return html.Article(
         [
             html.Div(
@@ -64,7 +71,7 @@ def _result_card(
             html.Div(
                 [
                     html.Strong(
-                        _value_text(value, percent=percent, multiple=multiple),
+                        _result_value_text(result, percent=percent, multiple=multiple),
                         id=f"indicator-{key}-value",
                     ),
                     html.Span(
@@ -313,6 +320,160 @@ def _quote_counter_children(html, snapshot):
     ]
 
 
+def _summary_rows(snapshot):
+    """Ordered eight objectives, then separately labeled auxiliary calculations."""
+    overnight, prices, counter = snapshot.overnight, snapshot.price_ranges, snapshot.quote_counter
+    rolling = counter.rolling if counter is not None else None
+    return (
+        ("1", "Short-term normalized volume", snapshot.rolling_daily_ratio, True, False, True),
+        ("2", "Overnight share turnover", overnight.turnover if overnight else None, True, False, False),
+        ("3", "Regular-session volume", snapshot.volume, False, False, False),
+        ("4", "Regular-session share turnover", snapshot.turnover, True, False, False),
+        ("5", "Relative regular-session volume", snapshot.relative_volume, False, True, False),
+        ("6", "Range", prices.range if prices else None, True, False, True),
+        ("7", "pRange", prices.p_range if prices else None, True, False, True),
+        ("8", "nRange", prices.n_range if prices else None, True, False, True),
+        ("3a", "Quote volume since reference", counter.volume if counter else None, False, False, True),
+        ("4a", "Quote turnover since reference", counter.turnover if counter else None, True, False, True),
+        ("1-raw", "Rolling quote-counter increase", rolling.volume if rolling else None, False, False, True),
+    )
+
+
+def _snapshot_text(snapshot, rows, *, live_mode):
+    """Portable evidence from the same immutable result generation as the table."""
+    def fmt(result, percent=False, multiple=False):
+        return _result_value_text(result, percent=percent, multiple=multiple)
+
+    def val(value):
+        return "unknown" if value is None else _value_text(value)
+
+    def time(value):
+        return _quote_receipt(value)
+
+    lines = [
+        f"INDICATOR SNAPSHOT | {snapshot.symbol} | {snapshot.session_date} | "
+        + ("Real Time" if live_mode else "Historical"),
+        f"Evaluated ET: {time(snapshot.cutoff_utc)}",
+        "Data boundary = completed candle through-time or actual quote receipt (ET).",
+        "Experimental: #1 mixed quote/candle basis; #6-8 provider price scope provisional.",
+        "ID | Indicator | Value | Status | Data boundary ET",
+    ]
+    for key, title, result, percent, multiple, experimental in rows:
+        status = STATUS_LABELS.get(result.status, result.status) if result else "Not ready"
+        rendered = fmt(result, percent, multiple)
+        if result and result.unit == "shares" and result.value is not None:
+            rendered += " shares"
+        boundary = time(result.through_utc if result else None)
+        lines.append(f"{key} | {title} | {rendered} | {status} | {boundary}")
+        if result and result.status != "ready":
+            lines.append(f"  {key}: {result.reason}")
+    lines.append(
+        f"Shares outstanding: {val(snapshot.shares_outstanding)}; observed {time(snapshot.shares_observed_at_utc)}"
+    )
+    lines.append(
+        f"Regular candles: {snapshot.regular_bar_count}/{snapshot.expected_bar_count} returned; "
+        f"{snapshot.omitted_interval_count} omitted inside acquired range; stale tail={snapshot.stale_tail}; "
+        f"OHLCV received {time(snapshot.source_received_at_utc)}"
+    )
+    point = snapshot.baseline_point
+    lines.append(
+        f"Same-time median: {val(point.median_volume if point else None)}; "
+        + (f"{point.contributing_sessions}/{point.expected_sessions} prior sessions"
+           if point else "history unavailable")
+    )
+    overnight = snapshot.overnight
+    if overnight:
+        lines.append(
+            f"Overnight volume: {val(overnight.volume.value)}; "
+            f"{overnight.returned_intervals}/{overnight.supported_intervals}/{val(overnight.expected_intervals)} "
+            "returned/supported/expected; "
+            f"omitted={val(overnight.omitted_intervals)}; through {time(overnight.supported_through_utc)}"
+        )
+    counter = snapshot.quote_counter
+    if counter:
+        def sample(sample):
+            return f"{val(sample.value)} @ {time(sample.received_at_utc)} ({sample.channel})" if sample else "Unavailable"
+        lines.append(
+            f"Session counter: {counter.reference_kind}; reference {sample(counter.reference)}; "
+            f"latest {sample(counter.latest)}; {counter.sample_count} observations; {counter.decrease_count} decreases"
+        )
+        rolling = counter.rolling
+        if rolling:
+            point = snapshot.rolling_daily_point
+            lines.append(
+                f"Rolling N={rolling.requested_seconds}s; mode={rolling.window_mode}; "
+                f"actual={rolling.actual_seconds}s; samples={rolling.sample_count}; "
+                f"reference {sample(rolling.reference)}; latest {sample(rolling.latest)}"
+            )
+            lines.append(
+                f"Daily candle median: {val(point.median_volume if point else None)}; "
+                + (f"{point.contributing_sessions}/{point.expected_sessions} prior sessions"
+                   if point else "history unavailable")
+            )
+    ref = snapshot.price_ranges.reference if snapshot.price_ranges else None
+    if ref:
+        lines.append(
+            f"Provider quote open/high/low: {val(ref.open_price)}/{val(ref.high_price)}/{val(ref.low_price)}; "
+            f"receipt {time(ref.received_at_utc)}"
+        )
+    return "\n".join(lines)
+
+
+def _compact_summary(html, snapshot, *, live_mode):
+    from dash import dcc
+
+    rows = _summary_rows(snapshot)
+
+    def table_row(row):
+        key, title, result, percent, multiple, experimental = row
+        status = result.status if result is not None else "unavailable"
+        reason = result.reason if result is not None else "No result is available."
+        through = result.through_utc if result is not None else None
+        value = _result_value_text(result, percent=percent, multiple=multiple)
+        if result and result.unit == "shares" and result.value is not None:
+            value += " shares"
+        return html.Tr([
+            html.Td(key),
+            html.Td(title + (" (exp.)" if experimental else "")),
+            html.Td(value, id=f"indicator-summary-{key}-value", className="indicator-summary-number"),
+            html.Td(html.Span(STATUS_LABELS.get(status, status),
+                              id=f"indicator-summary-{key}-status",
+                              className=f"indicator-summary-status indicator-summary-status-{status}",
+                              title=reason)),
+            html.Td(through.astimezone(ET).strftime("%H:%M:%S") if through else "—",
+                    id=f"indicator-summary-{key}-through", className="indicator-summary-boundary",
+                    title=_quote_receipt(through)),
+        ])
+
+    def table(data, table_id):
+        return html.Table([
+            html.Thead(html.Tr([html.Th(t, scope="col") for t in
+                               ("#", "Indicator", "Value", "Status", "Data time ET")])),
+            html.Tbody([table_row(row) for row in data]),
+        ], className="indicator-summary-table", id=table_id)
+
+    return html.Div([
+        html.Div([
+            html.H3("Indicator values"),
+            html.Div([
+                html.Span("Copy snapshot"),
+                dcc.Clipboard(id="indicator-copy-snapshot",
+                              content=_snapshot_text(snapshot, rows, live_mode=live_mode),
+                              title="Copy this evaluated indicator snapshot as text",
+                              className="indicator-copy-control"),
+            ], className="indicator-copy-action"),
+        ], className="indicator-summary-heading"),
+        html.Div(table(rows[:8], "indicator-summary-table"), className="indicator-summary-scroll"),
+        html.P("Data time is completed-bar boundary or quote receipt. Exp. = experimental basis; "
+               "hover status for its reason.", className="indicator-summary-note"),
+        html.Details([
+            html.Summary("Auxiliary quote-counter values (#1 raw, #3a, #4a)"),
+            html.Div(table(rows[8:], "indicator-auxiliary-summary-table"),
+                     className="indicator-summary-scroll"),
+        ], className="indicator-summary-auxiliary", id="indicator-auxiliary-summary"),
+    ], id="indicator-compact-summary", className="indicator-compact-summary")
+
+
 def volume_indicator_children(
     html: Any, snapshot: VolumeIndicatorSnapshot | None, *, live_mode: bool = False,
 ) -> list[Any]:
@@ -390,7 +551,7 @@ def volume_indicator_children(
         ("Same-time median volume", html.Span(median, id="indicator-history-median")),
         ("Historical coverage", html.Span(baseline_coverage, id="indicator-history-coverage")),
     ]
-    return [
+    heading = [
         html.Div(
             [
                 html.Div([
@@ -406,6 +567,8 @@ def volume_indicator_children(
             id="indicator-evaluated-at",
             className="indicator-evaluation",
         ),
+    ]
+    detail_children = [
         html.Div(
             [
                 _result_card(
@@ -475,4 +638,12 @@ def volume_indicator_children(
         *_rolling_quote_children(html, snapshot),
         *_price_range_children(html, snapshot),
         *_overnight_children(html, snapshot),
+    ]
+    return [
+        *heading,
+        _compact_summary(html, snapshot, live_mode=live_mode),
+        html.Details([
+            html.Summary("Detailed calculations and source evidence"),
+            html.Div(detail_children, className="indicator-full-details-body"),
+        ], id="indicator-full-details", className="indicator-full-details"),
     ]
