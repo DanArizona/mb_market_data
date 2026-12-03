@@ -995,3 +995,7 @@ Advance only the previously proposed compact indicator summary because the opera
 ### Compact presentation — verification correction (December 3)
 
 MasterBot ran all 403 tests at checkpoint `6c601cf`: 402 passed, one failed, no errors or skips (10.065 seconds). The newly authored compact-summary test incorrectly expected Ready at 09:40 when the last synthetic quote receipt was 09:36, 240 seconds earlier. The existing five-second rolling freshness rule correctly preserves the valid 5% value with Partial data. Correct the test, not the calculation or presentation: assert stale quality in the summary, detailed card and clipboard, then seek to 09:36 and assert Ready with the same value. Expected test count remains 403. No application-code changes. MasterBot rerun and desktop clipboard verification remain pending.
+
+### Compact presentation — MasterBot verification PASS (December 3)
+
+Operator reported 403/403 tests PASS in 9.643 seconds, zero failures/errors/skips, at corrected checkpoint `28cea7d3a915d19ca7b1c1d253e052282c56c1ed`. Dash 2.18.2, Plotly 6.5.2, independent indicator QA checkout in dashing. Real provider calls and production changes false. Original integration fingerprint is not reasserted; automated desktop visual verification remains false. Compact display, preserved detailed results, and serialized clipboard snapshot consistency pass offline. Genuine desktop fit and browser clipboard operation remain pending. Restart only the independent Overlay viewer; leave daily collection running. No change to indicator math or acquisition policies.
