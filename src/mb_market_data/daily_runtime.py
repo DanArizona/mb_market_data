@@ -26,7 +26,7 @@ from uuid import uuid4
 import warnings
 
 from .daily_flow import (ET, make_plan, validate_start, ensure_opening, acquire_selection,
-                         publish_selection, build_next_opening, read_revision)
+                         publish_selection, build_next_opening, read_revision, configure_late_start, selection_effective_at)
 from .acquisition_health import HealthConfig, inspect_health, operation_lock, atomic_json, atomic_text
 from .daily_worker_liveness import OwnerHeartbeatGuard, WorkerControl
 from .daily_authorization import AuthorizationFailure, failure_report, format_report, prepare_client
@@ -317,6 +317,9 @@ def readable_status(value):
            ('Cadence: interleaved-v1 | Hot: operator test seeds' if value.get('hot_activated') else 'Cadence: interleaved-v1 | Hot: not activated by this launcher'),
            'Selection: '+str(value.get('selection_status','WAITING FOR 09:25 ET')),
            'Next r0: '+str(value.get('next_session_status','NOT DUE'))]
+    if value.get('late_start'):
+        lines.insert(1,'LATE START / PARTIAL SESSION: morning polling slots remain missing.')
+        lines.insert(4,'Late selection: '+str(value.get('late_selection_at'))+' | effective '+str(value.get('selection_effective_at')))
     if 'next_history_status' in value:
         lines.append('Next history: '+str(value['next_history_status']))
     health=value.get('health',{})
@@ -410,6 +413,10 @@ def run_controller(plan,password,*,resume=False):
     history_stop=next_history_deadline(plan) if history_enabled else post_stop
     value={'session_date':plan['session_date'],'pid':os.getpid(),'phase':'STARTING','implementation':IMPLEMENTATION,
            'selection_status':'WAITING FOR 09:25 ET','next_session_status':'NOT DUE'}
+    if plan.get('late_start'):
+        value.update(late_start=True,coverage_policy=plan['coverage_policy'],
+            late_selection_at=plan['snapshot_at'],selection_effective_at=plan['selection_effective_at'],
+            selection_status='WAITING FOR LATE SELECTION')
     if history_enabled:value['next_history_status']='NOT DUE'
     channels=tuple(plan.get('channels',('uni','focus')))
     channel_generations={c:0 for c in channels}
@@ -471,12 +478,15 @@ def run_controller(plan,password,*,resume=False):
     def launch_services():
         if not plan.get('membership_control') or not selection_finished or now()>=schedule_close:
             return
+        if plan.get('late_start') and now()<selection_effective_at(plan):
+            return
         if not (root/'selection'/'publication.json').is_file():
             return
         for role in ('membership','nasdaq') if plan.get('automatic_nasdaq') else ('membership',):
             if role not in tasks:
                 tasks[role]=spawn(role,plan_file,password,root/(role+'.log'))
     def restart_service(role):
+        if plan.get('late_start') and now()<selection_effective_at(plan):return
         old=tasks.get(role)
         if old is not None and old.poll() is None:return
         if role=='ohlcv':
@@ -496,6 +506,8 @@ def run_controller(plan,password,*,resume=False):
             return
         if not (root/'selection'/'r1.json').is_file() or now()>=schedule_close:
             return
+        if plan.get('late_start') and now()<selection_effective_at(plan):
+            return
         if 'ohlcv' not in tasks:
             tasks['ohlcv']=spawn('ohlcv',plan_file,password,root/'ohlcv.log')
     def launch_admission_history():
@@ -505,6 +517,8 @@ def run_controller(plan,password,*,resume=False):
         if not selection_finished or not value['selection_status'].startswith(('READY','DEGRADED')):
             return
         if not (root/'selection'/'r1.json').is_file() or not datetime.fromisoformat(plan['opens_at'])<=now()<admission_cutoff(plan):
+            return
+        if plan.get('late_start') and now()<selection_effective_at(plan):
             return
         admission_started=True
         try:
@@ -626,10 +640,11 @@ def run_controller(plan,password,*,resume=False):
                                     'at':current.isoformat(),'proposal_preserved':result.get('proposal')})
                         else:value['selection_status']='FOCUS UNAVAILABLE; inspect selection.log'
                     elif current>=deadline:
-                        # Stop acquisition before opening; partial responses remain
-                        # on disk when available. Do not start a late reranking.
+                        # Stop selection at its explicit deadline; partial responses remain
+                        # on disk. Do not retry/rerank outside that window.
                         proc.terminate();proc.wait(timeout=10)
-                        selection_finished=True;value['selection_status']='FOCUS UNAVAILABLE; 09:29 deadline'
+                        selection_finished=True;value['selection_status']=('FOCUS UNAVAILABLE; late selection deadline'
+                            if plan.get('late_start') else 'FOCUS UNAVAILABLE; 09:29 deadline')
                 for channel in channels:
                     request=root/f'restart-{channel}.request'
                     if request.exists():
@@ -676,13 +691,13 @@ def run_controller(plan,password,*,resume=False):
                                 history, reason='History deadline; saved evidence retained' if timed_out
                                 else 'History not completed; inspect postclose.log')
                             value['phase'] = ('FINISHED' if _r0_ready(roster) and
-                                value['next_history_status'].get('status') == 'READY' else 'FINISHED_WITH_FINDINGS')
+                                value['next_history_status'].get('status') == 'READY' and not plan.get('late_start') else 'FINISHED_WITH_FINDINGS')
                             publish();break
                     else:
                         if proc.poll() is not None:
                             receipt=root/'postclose-status.json'
                             value['next_session_status']=read_json(receipt) if receipt.is_file() else 'INCOMPLETE; inspect postclose.log'
-                            value['phase']='FINISHED' if _r0_ready(value['next_session_status']) else 'FINISHED_WITH_FINDINGS'
+                            value['phase']='FINISHED' if _r0_ready(value['next_session_status']) and not plan.get('late_start') else 'FINISHED_WITH_FINDINGS'
                             publish();break
                         if current>=post_stop:
                             proc.terminate();proc.wait(timeout=10)
@@ -882,6 +897,8 @@ def main(argv=None):
         p=sub.add_parser(name);p.add_argument('--opening-proposal',type=Path,required=True)
         p.add_argument('--market-data-root',type=Path,required=True);p.add_argument('--ecfg',type=Path,required=True)
         p.add_argument('--allow-carried-roster',action='store_true')
+        p.add_argument('--late-selection-at',type=datetime.fromisoformat,
+            help='EXPERIMENTAL explicit partial-session selection timestamp (with UTC offset); preserves missing opening slots')
         p.add_argument('--hot-symbols',nargs='+',help='Explicit opening Hot test seeds; enables independent three-channel desktop monitor')
         p.add_argument('--membership-controls',action='store_true',help='Enable shared manual membership worker')
         p.add_argument('--nasdaq-halts',action='store_true',help='Opt in to paced live Nasdaq LUDP/M admission through shared writer')
@@ -919,6 +936,8 @@ def main(argv=None):
         plan=configure_next_history(plan,args.next_history_max_requests)
     if args.admission_history_max_requests is not None:
         plan=configure_admission_history(plan,args.admission_history_max_requests)
+    if args.late_selection_at is not None:
+        plan=configure_late_start(plan,args.late_selection_at,resume=getattr(args,'resume',False))
     if args.action=='plan' or not args.live:
         print(json.dumps(plan,indent=2));print('PLAN ONLY: no credential prompt, provider, or production writes.');return 0
     validate_start(plan,now=now(),resume=args.resume)

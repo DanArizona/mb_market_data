@@ -119,6 +119,23 @@ class RuntimeTests(unittest.TestCase):
         launched,post,result=self.exercise_controller()
         self.assertEqual(launched,['uni','selection','focus','postclose']);self.assertTrue(post)
         self.assertIn('r1 PUBLISHED',result['selection_status']);self.assertEqual(result['next_session_status']['status'],'READY')
+    def test_explicit_late_controller_continues_collection_and_marks_partial_closeout(self):
+        ensure_opening(self.plan)
+        self.clock.now=self.clock().replace(hour=10,minute=0,second=0)
+        self.plan=configure_late_start(self.plan,self.clock()+timedelta(minutes=1))
+        launched,post,result=self.exercise_controller(close_minute=8)
+        self.assertEqual(launched,['uni','selection','focus','postclose'])
+        self.assertTrue(post)
+        self.assertTrue(result['late_start'])
+        self.assertIn('r1 PUBLISHED',result['selection_status'])
+        self.assertEqual(result['next_session_status']['status'],'READY')
+        self.assertEqual(result['phase'],'FINISHED_WITH_FINDINGS')
+        self.assertIn('PARTIAL SESSION',rt.readable_status(result))
+        store=QuoteObservationStore(self.plan['journal'],session_date=self.day,schema_version=2)
+        r0,r1=store.membership_revisions_in_effective_order()
+        self.assertEqual(r1.source,LATE_METHOD)
+        self.assertEqual(r1.effective_at,self.clock().replace(hour=10,minute=6,second=0,microsecond=0))
+
     def test_uni_crash_does_not_cancel_postclose_handoff(self):
         launched,post,result=self.exercise_controller(uni_crashes=True)
         self.assertTrue(post);self.assertEqual(result['next_session_status']['status'],'READY')

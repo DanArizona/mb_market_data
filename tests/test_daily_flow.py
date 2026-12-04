@@ -83,6 +83,92 @@ class DailyFlowTests(unittest.TestCase):
         ensure_opening(self.plan);r=self.acquire()
         with self.assertRaisesRegex(ValueError,'backdate'):
             publish_selection(self.plan,r,now=self.clock().replace(hour=9,minute=30))
+    def prepare_late_plan(self,*,hot=False):
+        ensure_opening(self.plan)  # publish genuinely before the open
+        self.clock.now=self.clock().replace(hour=10,minute=55,second=0)
+        if hot:
+            from mb_market_data.daily_hot_seed import configure
+            self.plan=configure(self.plan,("ABC","DEF"))
+        self.plan=configure_late_start(self.plan,self.clock())
+        return self.plan
+
+    def test_explicit_late_start_preserves_original_regular_session_and_r0(self):
+        normal=dict(self.plan)
+        self.prepare_late_plan()
+        with self.assertRaisesRegex(ValueError,'09:29'):
+            validate_start(normal,now=self.clock())
+        validate_start(self.plan,now=self.clock())
+        ensure_opening(self.plan)
+        self.assertEqual(self.plan['opens_at'],normal['opens_at'])
+        self.assertEqual(self.plan['closes_at'],normal['closes_at'])
+        self.assertEqual(self.plan['original_snapshot_at'],normal['snapshot_at'])
+        self.assertEqual(self.plan['original_selection_deadline'],normal['selection_deadline'])
+        self.assertEqual(self.plan['method'],LATE_METHOD)
+        self.assertEqual(worker_argv(self.plan,'uni')[worker_argv(self.plan,'uni').index('--start-at')+1],normal['opens_at'])
+        with closing(sqlite3.connect(self.plan['journal'])) as con:
+            self.assertEqual(con.execute('SELECT revision,content_sha256 FROM sampling_membership_revision').fetchall(),
+                             [(0,normal['opening_content_sha256'])])
+            self.assertEqual(con.execute('SELECT count(*) FROM poll_run').fetchone()[0],0)
+
+    def test_late_start_requires_original_prepublished_r0_and_no_runs(self):
+        future=self.clock().replace(hour=11,minute=0)
+        with self.assertRaisesRegex(ValueError,'existing prepublished'):
+            configure_late_start(self.plan,future)
+        ensure_opening(self.plan)
+        store=QuoteObservationStore(self.plan['journal'],session_date=self.day,schema_version=2)
+        store.record_run(PollRunProvenance('prior-run',self.clock(),'test',
+             {'watchlist_kind':'uni','poll_seconds':[0,30],'cadence_profile':'interleaved-v1'}))
+        with self.assertRaisesRegex(ValueError,'already has polling'):
+            configure_late_start(self.plan,future)
+
+    def test_late_selection_and_hot_seeds_are_future_effective_and_distinct(self):
+        self.prepare_late_plan(hot=True)
+        from mb_market_data.daily_hot_seed import validate_seeds,publish_seeds,seed_is_published
+        self.plan['state_root']=str(self.root)
+        r=self.acquire()
+        self.assertTrue(r['late_start'])
+        self.assertEqual(r['contract'],LATE_METHOD)
+        self.assertEqual(r['started_at'],self.plan['snapshot_at'])
+        effective=selection_effective_at(self.plan)
+        self.assertEqual(effective,self.clock()+timedelta(minutes=5))
+        self.assertTrue(publish_selection(self.plan,r,now=self.clock()))
+        with patch('mb_market_data.schwab_quotes.datetime',self.clock.datetime_type()):
+            proof=validate_seeds(Client(self.clock),self.plan,self.output,clock=self.clock)
+        self.assertEqual(proof['status'],'READY')
+        seed=publish_seeds(self.plan,now=self.clock())
+        self.assertEqual(seed['effective_at'],effective.isoformat())
+        self.assertTrue(seed_is_published(self.plan))
+        store=QuoteObservationStore(self.plan['journal'],session_date=self.day,schema_version=2)
+        r0,r1,r2=store.membership_revisions_in_effective_order()
+        self.assertEqual(r1.source,LATE_METHOD)
+        self.assertEqual(r2.source,LATE_HOT_SOURCE)
+        self.assertEqual(r1.effective_at,r2.effective_at)
+        self.assertGreater(r1.effective_at,r1.published_at)
+        self.assertGreater(r2.effective_at,r2.published_at)
+        self.assertEqual(set(r2.hot_symbols),{'ABC','DEF'})
+        self.assertTrue(set(r2.hot_symbols)<=set(r2.focus_symbols)<=set(r2.uni_symbols))
+
+    def test_late_selection_deadline_and_backdating_are_refused(self):
+        self.prepare_late_plan()
+        r=self.acquire()
+        with self.assertRaisesRegex(ValueError,'backdate'):
+            publish_selection(self.plan,r,now=selection_effective_at(self.plan))
+        bad=dict(r,contract=METHOD)
+        with self.assertRaisesRegex(ValueError,'evidence'):
+            publish_selection(self.plan,bad,now=self.clock())
+        with self.assertRaisesRegex(ValueError,'deadline'):
+            validate_start(self.plan,now=datetime.fromisoformat(self.plan['selection_deadline']))
+        with self.assertRaises(ValueError):
+            configure_late_start(self.plan,self.clock().replace(hour=15,minute=57))
+
+    def test_late_selection_after_deadline_does_not_create_r1(self):
+        self.prepare_late_plan()
+        self.clock.now=datetime.fromisoformat(self.plan['selection_deadline'])
+        client=Client(self.clock)
+        with self.assertRaises(ValueError):self.acquire(client)
+        self.assertFalse(client.calls)
+        self.assertFalse((self.output/'r1.json').exists())
+
     def test_repeated_exact_publication_is_idempotent(self):
         ensure_opening(self.plan);r=self.acquire()
         publish_selection(self.plan,r,now=self.clock());publish_selection(self.plan,r,now=self.clock())

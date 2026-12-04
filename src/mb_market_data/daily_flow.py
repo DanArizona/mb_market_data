@@ -26,6 +26,8 @@ from .volume_proxy_experiment import rank_values, volume_value, write_json, utc_
 
 ET = ZoneInfo('America/New_York')
 METHOD = 'current-volume-0925-v1'
+LATE_METHOD = 'late-current-volume-v1'
+LATE_HOT_SOURCE = 'operator-test-late-selection-v1'
 CONTRACT = 'one-unlock-daily-flow-v1'
 
 
@@ -92,6 +94,66 @@ def make_plan(opening_path: Path, data_root: Path, ecfg: Path, *, allow_carried=
             'allow_carried_roster': bool(allow_carried)}
 
 
+def selection_effective_at(plan: dict) -> datetime:
+    """The exchange open is never moved to make a late run look complete."""
+    return datetime.fromisoformat(plan['selection_effective_at'] if plan.get('late_start') else plan['opens_at'])
+
+
+def _verify_late_opening(plan: dict, *, resume=False) -> None:
+    """Require the genuine pre-existing opening hierarchy; read-only checks."""
+    database=Path(plan['journal'])
+    if not database.is_file() or database.is_symlink():
+        raise ValueError('Late start requires the existing prepublished opening journal')
+    day=date.fromisoformat(plan['session_date'])
+    store=QuoteObservationStore(database,session_date=day,schema_version=2)
+    with closing(sqlite3.connect(database.resolve().as_uri()+'?mode=ro',uri=True,timeout=.5)) as con:
+        con.row_factory=sqlite3.Row
+        con.execute('PRAGMA query_only=ON')
+        con.execute('BEGIN')
+        identity=con.execute('SELECT schema_version,session_date,membership_contract FROM store_identity WHERE singleton=1').fetchone()
+        if tuple(identity or ())!=(2,str(day),'nested-uni-focus-hot-v1'):
+            raise ValueError('Late start requires the matching schema-v2 session')
+        row=con.execute('SELECT * FROM sampling_membership_revision WHERE session_date=? AND revision=0',(str(day),)).fetchone()
+        if row is None:
+            raise ValueError('Late start cannot create or backdate a missing opening r0')
+        r0=store._membership_revision_from_row(con,row)
+        if (r0.content_sha256!=plan['opening_content_sha256']
+                or r0.effective_at!=datetime.fromisoformat(plan['opens_at'])
+                or r0.published_at is None or r0.published_at>r0.effective_at
+                or r0.focus_symbols or r0.hot_symbols):
+            raise ValueError('Late start opening hierarchy differs from the genuine empty-tier r0')
+        if not resume:
+            if con.execute('SELECT count(*) FROM poll_run').fetchone()[0]:
+                raise ValueError('Late start refused: journal already has polling runs')
+            if con.execute('SELECT count(*) FROM sampling_membership_revision WHERE revision>0').fetchone()[0]:
+                raise ValueError('Late start refused: journal already has r1/later membership')
+            if con.execute('SELECT count(*) FROM quote_acquisition').fetchone()[0] or con.execute('SELECT count(*) FROM poll_slot_skip').fetchone()[0]:
+                raise ValueError('Late start refused: journal already contains polling outcomes')
+
+
+def configure_late_start(plan: dict, snapshot_at: datetime, *, resume=False) -> dict:
+    """Explicit partial-session trial; retain the original full-session schedule."""
+    if snapshot_at.utcoffset() is None:
+        raise ValueError('Late selection time must include its UTC offset')
+    snapshot_at=snapshot_at.astimezone(ET)
+    opening=datetime.fromisoformat(plan['opens_at'])
+    closing=datetime.fromisoformat(plan['closes_at'])
+    deadline=snapshot_at+timedelta(minutes=4)
+    effective=snapshot_at+timedelta(minutes=5)
+    if not opening < snapshot_at < deadline < effective < closing:
+        raise ValueError('Late selection must be after the exchange open with time for future-effective publication before close')
+    result=dict(plan, late_start=True, method=LATE_METHOD,
+        original_snapshot_at=datetime.combine(opening.date(),time(9,25),ET).isoformat(),
+        original_selection_deadline=datetime.combine(opening.date(),time(9,29),ET).isoformat(),
+        snapshot_at=snapshot_at.isoformat(), selection_deadline=deadline.isoformat(),
+        selection_effective_at=effective.isoformat(),
+        coverage_policy='partial_session_morning_slots_remain_missing')
+    if result.get('hot_activated'):
+        result['hot_seed_source']=LATE_HOT_SOURCE
+    _verify_late_opening(result,resume=resume)
+    return result
+
+
 def validate_start(plan: dict, *, now: datetime, resume=False) -> None:
     if plan.get('contract') != CONTRACT or plan.get('cadence_profile') != INTERLEAVED:
         raise ValueError('An explicit interleaved daily-flow plan is required')
@@ -100,7 +162,13 @@ def validate_start(plan: dict, *, now: datetime, resume=False) -> None:
         raise ValueError('Opening r0 changed since plan creation')
     if now.astimezone(ET).date() != r0.session_date:
         raise ValueError('Run on the opening r0 Eastern trading date')
-    if not resume and now >= datetime.fromisoformat(plan['selection_deadline']):
+    if plan.get('late_start'):
+        expected=configure_late_start(plan,datetime.fromisoformat(plan['snapshot_at']),resume=resume)
+        if expected!=plan:
+            raise ValueError('Late-start plan differs from its explicit schedule')
+        if not resume and not datetime.fromisoformat(plan['opens_at']) <= now < datetime.fromisoformat(plan['selection_deadline']):
+            raise ValueError('Late start requires the active session and time remaining before its selection deadline')
+    elif not resume and now >= datetime.fromisoformat(plan['selection_deadline']):
         raise ValueError('Fresh selection cannot start at/after 09:29 ET; resume only uses a saved ranking')
     if now >= datetime.fromisoformat(plan['closes_at']) + timedelta(seconds=plan['postclose_window_seconds']):
         raise ValueError('The daily operating window has ended')
@@ -111,6 +179,9 @@ def ensure_opening(plan: dict, *, resume=False) -> None:
     """Never replace an existing roster, cadence, or independently running session."""
     database = Path(plan['journal'])
     check_before_credentials(database, INTERLEAVED)
+    if plan.get('late_start'):
+        _verify_late_opening(plan,resume=resume)
+        return  # preserve the previously published r0 exactly; no initialization
     if database.exists() and not resume:
         with closing(sqlite3.connect(database.as_uri()+'?mode=ro', uri=True)) as con:
             if con.execute('SELECT count(*) FROM poll_run').fetchone()[0]:
@@ -151,11 +222,14 @@ def acquire_selection(client, plan: dict, *, output: Path, clock=lambda: datetim
     output.mkdir(parents=True,exist_ok=False)
     scheduled=datetime.fromisoformat(plan['snapshot_at'])
     deadline=datetime.fromisoformat(plan['selection_deadline'])
+    effective=selection_effective_at(plan)
+    method=LATE_METHOD if plan.get('late_start') else METHOD
     while clock()<scheduled:
         if stop_requested(): raise InterruptedError('Selection cancelled')
         sleep(min(0.25,(scheduled-clock()).total_seconds()))
     if clock()>=deadline:
-        raise ValueError('No pre-open snapshot acquired before selection deadline')
+        raise ValueError('No snapshot acquired before selection deadline' if plan.get('late_start')
+                         else 'No pre-open snapshot acquired before selection deadline')
     started=clock()
     values={s:None for s in opening.uni_symbols}
     accepted_rows={}; attempts=[]; request_count=0
@@ -192,7 +266,7 @@ def acquire_selection(client, plan: dict, *, output: Path, clock=lambda: datetim
     missing=sorted(s for s,v in values.items() if v is None)
     selected=list(ranking[:plan['focus_limit']])
     finished=clock()
-    report={'contract':METHOD,'session_date':str(opening.session_date),
+    report={'contract':method,'session_date':str(opening.session_date),
             'opening_content_sha256':opening.content_sha256,
             'opening_metadata':plan['opening_metadata'], 'scheduled_at':scheduled.isoformat(),
             'started_at':started.isoformat(),'completed_at':finished.isoformat(),
@@ -203,6 +277,9 @@ def acquire_selection(client, plan: dict, *, output: Path, clock=lambda: datetim
             'selection_policy':'CURRENT_VOLUME_DESC_SYMBOL_ASC',
             'status':'READY' if not missing else 'DEGRADED' if selected else 'FOCUS_UNAVAILABLE',
             'membership_published':False, 'rows':attempts}
+    if plan.get('late_start'):
+        report.update(late_start=True,selection_effective_at=effective.isoformat(),
+                      coverage_policy=plan['coverage_policy'])
     write_json(output/'snapshot.json',report)
     fields=['rank','symbol','current_volume','in_focus','in_top_100','status',
             'attempt','response_received_at_utc']
@@ -217,13 +294,14 @@ def acquire_selection(client, plan: dict, *, output: Path, clock=lambda: datetim
                     'in_focus':s in selected,'in_top_100':s in ranking[:100],
                     'status':'available' if s in ranks else 'missing',
                     'attempt':row.get('attempt'),'response_received_at_utc':row.get('response_received_at_utc')})
-    # Do not claim a proposed r1 if no value exists or selection crossed the open.
-    if selected and not stop_requested() and finished < opening.effective_at:
+    # Normal opening or explicitly later, future-effective trial selection.
+    if selected and not stop_requested() and finished < effective and (not plan.get('late_start') or finished < deadline):
         r1=SamplingHierarchyRevision(session_date=opening.session_date,revision=1,
-            effective_at=opening.effective_at,uni_symbols=opening.uni_symbols,
-            focus_symbols=tuple(selected),hot_symbols=(),source=METHOD,
-            reason='opening Focus from current-volume ranking at 09:25 ET',
-            metadata={'selection_method':METHOD,'ranked_focus_symbols':selected,
+            effective_at=effective,uni_symbols=opening.uni_symbols,
+            focus_symbols=tuple(selected),hot_symbols=(),source=method,
+            reason=('Late-start partial-session Focus from actual current-volume ranking'
+                    if plan.get('late_start') else 'opening Focus from current-volume ranking at 09:25 ET'),
+            metadata={'selection_method':method,'ranked_focus_symbols':selected,
                       'ranking_snapshot':str(output/'snapshot.json'),
                       'opening_content_sha256':opening.content_sha256,
                       'missing_symbols':missing,'requested_top_n':40,
@@ -237,13 +315,22 @@ def acquire_selection(client, plan: dict, *, output: Path, clock=lambda: datetim
 def publish_selection(plan, result, *, now):
     """Publish exactly the saved ranked selection. No later-time reranking."""
     if not result.get('proposal'): return False
-    if now >= datetime.fromisoformat(plan['opens_at']):
-        raise ValueError('Opening already passed; preserve snapshot but do not backdate r1')
+    effective=selection_effective_at(plan)
+    method=LATE_METHOD if plan.get('late_start') else METHOD
+    if now >= effective:
+        raise ValueError('Selection effective time already passed; preserve snapshot but do not backdate r1')
+    if plan.get('late_start'):
+        if (result.get('contract')!=method or result.get('late_start') is not True
+                or result.get('selection_effective_at')!=effective.isoformat()
+                or not datetime.fromisoformat(plan['snapshot_at'])<=datetime.fromisoformat(result['started_at'])
+                       <=datetime.fromisoformat(result['completed_at'])<datetime.fromisoformat(plan['selection_deadline'])):
+            raise ValueError('Late selection evidence does not match its actual scheduled window')
     r1=read_revision(Path(result['proposal']))
     r0=load_opening_proposal(plan['opening_path'])
     if (r1.session_date!=r0.session_date or r1.revision!=1 or r1.uni_symbols!=r0.uni_symbols
             or r1.metadata.get('opening_content_sha256')!=r0.content_sha256
-            or set(r1.focus_symbols)!=set(result['selected_focus']) or r1.source!=METHOD):
+            or r1.effective_at!=effective or r1.hot_symbols
+            or set(r1.focus_symbols)!=set(result['selected_focus']) or r1.source!=method):
         raise ValueError('Selection proposal does not match the original roster and result')
     store=QuoteObservationStore(plan['journal'],session_date=r0.session_date,schema_version=2)
     store.record_membership_revision(r1)
@@ -251,7 +338,7 @@ def publish_selection(plan, result, *, now):
     atomic_json(Path(result['proposal']).parent/'publication.json', {
         'status':'PUBLISHED','journal':plan['journal'],'revision':1,
         'content_sha256':r1.content_sha256,'effective_at':r1.effective_at.isoformat(),
-        'confirmed_at':now.isoformat(),'selection_method':METHOD})
+        'confirmed_at':now.isoformat(),'selection_method':method})
     return True
 
 
