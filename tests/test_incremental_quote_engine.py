@@ -1,10 +1,13 @@
 """Incremental state versus the existing full-prefix quote calculations."""
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
+import sys
 import unittest
+from unittest.mock import Mock
 
 from mb_market_data.incremental_quote_engine import (
-    IncrementalQuoteEngine, INITIAL_TARGETS, RAW_TARGET, PRICE_TARGETS,
+    IncrementalQuoteEngine, INITIAL_TARGETS, RAW_TARGET, NORMALIZED_TARGET, PRICE_TARGETS,
 )
 from mb_market_data.observation_overlay import MembershipBand, ObservationOverlayProjector
 from mb_market_data.price_range_indicators import build_price_range_snapshot
@@ -13,6 +16,11 @@ from mb_market_data.quote_journal_replay import MembershipRevisionEvent, QuoteAc
 from mb_market_data.quote_observation_store import StoredAcquisition, StoredQuoteObservation
 from mb_market_data.sampling_membership import SamplingHierarchyRevision
 from test_volume_indicators import DAY, at
+from test_indicator_dashboard import full_day_history_baseline, history_baseline
+from mb_market_data.overlay_indicators import build_volume_indicator_snapshot
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"probes"))
+from inspect_incremental_quote_engine import evaluate_events
 
 
 OPEN = at(9,30)
@@ -270,6 +278,118 @@ class TestIncrementalQuoteEngine(unittest.TestCase):
         self.assertEqual(engine.evaluate(symbols[29]).observed_outcomes,2)
         self.assertEqual(engine.evaluate(symbols[30]).observed_outcomes,1)
         self.assertIsNone(engine.evaluate(symbols[0]).price_ranges)
+
+
+    def normalization_fixture(self, *, live_mode=False, close=None, targets=INITIAL_TARGETS):
+        # Normal-length synthetic schedule on the fixture date is intentional.
+        close=close or at(16,0)
+        engine=IncrementalQuoteEngine(session_date=DAY,session_open=OPEN,session_close=close,
+                                      live_mode=live_mode,active_targets=targets)
+        projector=self.oracle()
+        engine.apply(self.membership())
+        for t,v in ((at(10,0),1000),(at(10,1),1200)):
+            event=self.event(t,{"AAA":sample(t,v)})
+            engine.apply(event);projector.apply(event)
+        return engine,projector,close
+
+    def assert_normalized_parity(self,engine,projector,close,baseline=None,error=None,instant=None):
+        instant=instant or engine.watermark
+        actual=engine.evaluate("AAA",at=instant)
+        expected=build_volume_indicator_snapshot(projector.snapshot(instant),session_open=OPEN,
+            session_close=close,baseline=baseline,baseline_error=error,live_mode=engine.live_mode,
+            rolling_seconds=engine.rolling_seconds)
+        self.assertEqual(actual.results[NORMALIZED_TARGET],expected.rolling_daily_ratio)
+        self.assertEqual(actual.rolling_daily_point,expected.rolling_daily_point)
+        return actual
+
+    def test_normalization_replacement_and_invalidation_do_not_rescan_quotes(self):
+        engine,projector,close=self.normalization_fixture()
+        missing=self.assert_normalized_parity(engine,projector,close)
+        self.assertEqual(missing.results[NORMALIZED_TARGET].status,"waiting")
+        self.assertEqual(missing.rolling.volume.value,200)
+        baseline=full_day_history_baseline()
+        engine.update_history_reference("AAA",baseline)
+        ready=self.assert_normalized_parity(engine,projector,close,baseline)
+        self.assertAlmostEqual(ready.results[NORMALIZED_TARGET].value,.02)
+        updated=full_day_history_baseline(daily_median=20_000)
+        engine.update_history_reference("AAA",updated)
+        result=self.assert_normalized_parity(engine,projector,close,updated)
+        self.assertAlmostEqual(result.results[NORMALIZED_TARGET].value,.01)
+        self.assertEqual(result.rolling,ready.rolling)
+        self.assertEqual(result.observed_outcomes,2)
+        engine.update_history_reference("AAA",None,error="catalog unavailable")
+        failed=self.assert_normalized_parity(engine,projector,close,error="catalog unavailable")
+        self.assertEqual(failed.results[NORMALIZED_TARGET].status,"unavailable")
+        self.assertEqual(failed.rolling.volume.value,200)
+        engine.update_history_reference("AAA",None)
+        self.assertEqual(self.assert_normalized_parity(engine,projector,close).results[NORMALIZED_TARGET].status,"waiting")
+
+    def test_live_preparation_timestamp_and_explicit_update_boundary(self):
+        engine,projector,close=self.normalization_fixture(live_mode=True)
+        baseline=replace(full_day_history_baseline(),prepared_at_utc=at(10,1,2))
+        engine.update_history_reference("AAA",baseline)
+        before=self.assert_normalized_parity(engine,projector,close,baseline)
+        self.assertEqual(before.results[NORMALIZED_TARGET].status,"waiting")
+        self.assertIsNone(before.history_reference)
+        self.assertIsNone(before.rolling_daily_point)
+        after=self.assert_normalized_parity(engine,projector,close,baseline,instant=at(10,1,2))
+        self.assertEqual(after.results[NORMALIZED_TARGET].status,"ready")
+        self.assertEqual(after.rolling_daily_point.median_volume,10_000)
+        engine.update_history_reference("AAA",None,at=at(10,1,3))
+        with self.assertRaises(ValueError):
+            engine.evaluate("AAA",at=at(10,1,2))
+        with self.assertRaises(ValueError):
+            engine.apply(self.event(at(10,1,2),{"AAA":sample(at(10,1,2),1250)}))
+        self.assertEqual(engine.evaluate("AAA").results[NORMALIZED_TARGET].status,"waiting")
+
+    def test_history_identity_coverage_and_zero_denominator(self):
+        engine,projector,close=self.normalization_fixture()
+        baseline=full_day_history_baseline()
+        point=replace(baseline.points[-1],contributing_sessions=29,missing_sessions=(DAY-timedelta(days=1),))
+        for invalid in (replace(baseline,symbol="BBB"),replace(baseline,definition_version=1),
+                        replace(baseline,volume_basis="other"),
+                        replace(baseline,points=baseline.points[:-1]+(point,)),
+                        full_day_history_baseline(daily_median=0)):
+            with self.subTest(invalid=invalid.reason,median=invalid.points[-1].median_volume):
+                engine.update_history_reference("AAA",invalid)
+                result=self.assert_normalized_parity(engine,projector,close,invalid)
+                self.assertEqual(result.results[NORMALIZED_TARGET].status,"unavailable")
+                self.assertIsNone(result.results[NORMALIZED_TARGET].value)
+                self.assertEqual(result.rolling.volume.value,200)
+
+    def test_shortened_target_does_not_use_short_close_as_daily_median(self):
+        engine,projector,close=self.normalization_fixture(close=CLOSE)
+        baseline=history_baseline()
+        engine.update_history_reference("AAA",baseline)
+        result=self.assert_normalized_parity(engine,projector,close,baseline)
+        self.assertEqual(result.results[NORMALIZED_TARGET].status,"unavailable")
+        self.assertIn("shortened",result.results[NORMALIZED_TARGET].reason)
+
+    def test_normalized_only_target_activates_rolling_dependency(self):
+        engine,projector,close=self.normalization_fixture(targets=(NORMALIZED_TARGET,))
+        baseline=full_day_history_baseline()
+        engine.update_history_reference("AAA",baseline)
+        result=self.assert_normalized_parity(engine,projector,close,baseline)
+        self.assertEqual(tuple(result.results),(NORMALIZED_TARGET,))
+        self.assertEqual(result.rolling.volume.value,200)
+        self.assertIsNone(result.price_ranges)
+
+    def test_saved_journal_probe_synthetic_one_pass_and_lookup_once(self):
+        baseline=full_day_history_baseline()
+        lookup=Mock(side_effect=lambda symbol,day:baseline if symbol=="AAA" else None)
+        t=at(10,0)
+        events=[self.membership(),
+                self.event(t,{"AAA":sample(t,1000),"BBB":sample(t,1000)}),
+                self.event(t+timedelta(seconds=60),{"AAA":sample(t+timedelta(seconds=60),1200)})]
+        report=evaluate_events(iter(events),day=DAY,bounds=(OPEN,at(16,0)),lookup=lookup,
+                              poll_seconds_by_run={},compare_symbols=("AAA","BBB"))
+        self.assertEqual(report["result"],"PASS")
+        self.assertEqual(report["mismatches"],0)
+        self.assertEqual(report["quote_observations"],3)
+        self.assertEqual(report["history_lookups"],2)
+        self.assertEqual(lookup.call_count,2)
+        self.assertTrue(report["normalized_numeric_parity_demonstrated"])
+        self.assertFalse(report["history_writes"])
 
 
 if __name__=="__main__":

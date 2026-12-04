@@ -14,10 +14,12 @@ from types import MappingProxyType
 from typing import Mapping
 
 from .indicator_core import (
-    IndicatorResult, ROLLING_QUOTE_COUNTER_VOLUME, SESSION_PRICE_RANGE,
+    IndicatorResult, ROLLING_QUOTE_COUNTER_VOLUME, ROLLING_QUOTE_DAILY_CANDLE_RATIO, SESSION_PRICE_RANGE,
     SESSION_POSITIVE_RANGE, SESSION_NEGATIVE_RANGE,
 )
 from .observation_overlay import ET, MembershipBand, OverlayQuotePoint
+from .history_stats import PreparedBaseline, BaselinePoint
+from .indicator_history_reference import DailyCandleReference, baseline_matches, daily_candle_reference
 from .price_range_indicators import (
     PriceRangeSnapshot, _assemble_range, price_range_evidence, price_range_from_evidence,
 )
@@ -29,9 +31,11 @@ from .quote_volume_indicators import (
 
 UTC = timezone.utc
 RAW_TARGET = ROLLING_QUOTE_COUNTER_VOLUME.definition_id
+NORMALIZED_TARGET = ROLLING_QUOTE_DAILY_CANDLE_RATIO.definition_id
 PRICE_TARGETS = (SESSION_PRICE_RANGE.definition_id, SESSION_POSITIVE_RANGE.definition_id,
                  SESSION_NEGATIVE_RANGE.definition_id)
-INITIAL_TARGETS = (RAW_TARGET, *PRICE_TARGETS)
+INITIAL_TARGETS = (RAW_TARGET, NORMALIZED_TARGET, *PRICE_TARGETS)
+EMPTY_REFERENCE = daily_candle_reference(accepted_baseline=None, requested_baseline=None)
 MAX_WINDOW = timedelta(seconds=max(ROLLING_SECONDS_OPTIONS))
 
 
@@ -56,6 +60,8 @@ class QuoteEngineSnapshot:
     price_ranges: PriceRangeSnapshot | None
     observed_outcomes: int
     retained_counter_samples: int
+    rolling_daily_point: BaselinePoint | None = None
+    history_reference: DailyCandleReference | None = None
 
 
 class _SymbolState:
@@ -67,6 +73,7 @@ class _SymbolState:
         self.best_price = self.best_price_key = None
         self.newest_price_reason = self.newest_price_key = None
         self.observed_outcomes = 0
+        self.history_reference = EMPTY_REFERENCE
 
     def _insert(self, sample):
         # Acquisition completion order is not necessarily receipt order.
@@ -147,7 +154,7 @@ class IncrementalQuoteEngine:
 
     def __init__(self, *, session_date, session_open, session_close,
                  active_targets=INITIAL_TARGETS, rolling_seconds=DEFAULT_ROLLING_SECONDS,
-                 poll_seconds_by_run=None):
+                 poll_seconds_by_run=None, live_mode=False):
         self.session_date = session_date
         self.opening,self.closing = _utc(session_open),_utc(session_close)
         if (self.opening>=self.closing or self.opening.astimezone(ET).date()!=session_date
@@ -161,17 +168,21 @@ class IncrementalQuoteEngine:
             raise ValueError("Select distinct supported quote-indicator targets")
         self.active_targets = targets
         self.rolling_seconds = rolling_seconds
-        self._counter_enabled = RAW_TARGET in targets
+        self.live_mode = bool(live_mode)
+        self._counter_enabled = RAW_TARGET in targets or NORMALIZED_TARGET in targets
+        self._normalization_enabled = NORMALIZED_TARGET in targets
         self._price_enabled = any(t in PRICE_TARGETS for t in targets)
         self._poll_seconds = dict(poll_seconds_by_run or {})
         self._states: dict[str,_SymbolState] = {}
         self._tiers: dict[str,MembershipBand] = {}
         self._last_key = None
+        self._history_watermark = None
         self._revision = -1
 
     @property
     def watermark(self):
-        return self._last_key[0] if self._last_key is not None else None
+        return max((t for t in (self._last_key[0] if self._last_key is not None else None,
+                               self._history_watermark) if t is not None), default=None)
 
     @property
     def active_symbols(self):
@@ -188,7 +199,8 @@ class IncrementalQuoteEngine:
         key = _event_sort_key(event)
         instant = _utc(event.available_at_utc)
         if (instant.astimezone(ET).date()!=self.session_date
-                or (self._last_key is not None and key<=self._last_key)):
+                or (self._last_key is not None and key<=self._last_key)
+                or (self._history_watermark is not None and instant<self._history_watermark)):
             raise ValueError("Event session or causal order invalid; rebuild for replay")
         if isinstance(event,MembershipRevisionEvent):
             revision = event.revision
@@ -233,6 +245,32 @@ class IncrementalQuoteEngine:
         self._last_key = key
         return affected
 
+    def update_history_reference(self, symbol, baseline: PreparedBaseline | None, *, at=None, error=None):
+        """Install an explicitly read reference, not a lookup on each quote.
+
+        A replacement or invalidation becomes effective at the supplied
+        availability boundary. Rebuild if replaying before that boundary.
+        Historical mode models prior-session references retrospectively;
+        live mode additionally requires the recorded preparation timestamp.
+        """
+        if not self._normalization_enabled:
+            raise ValueError("Normalized rolling target is not active")
+        instant = _utc(at if at is not None else self.watermark)
+        if (instant.astimezone(ET).date()!=self.session_date
+                or (self.watermark is not None and instant<self.watermark)):
+            raise ValueError("History update precedes applied evidence or belongs to another session")
+        state = self._states[symbol]
+        accepted = baseline if baseline is not None and baseline_matches(
+            baseline,symbol=symbol,session_date=self.session_date,bounds=(self.opening,self.closing),
+        ) else None
+        reference = daily_candle_reference(accepted_baseline=accepted,requested_baseline=baseline,
+                                            baseline_error=error)
+        if reference.prepared_at_utc is not None:
+            _utc(reference.prepared_at_utc)
+        state.history_reference = reference
+        self._history_watermark = instant
+        return reference
+
     def evaluate(self,symbol,*,at=None):
         """Evaluate one symbol using already-applied evidence, never rescan a journal."""
         instant = _utc(at if at is not None else self.watermark)
@@ -245,12 +283,19 @@ class IncrementalQuoteEngine:
         ranges = (state.ranges_at(instant=instant,opening=self.opening,closing=self.closing)
                   if self._price_enabled else None)
         results = {}
+        daily_point = reference = None
         if rolling is not None:
             results[RAW_TARGET] = rolling.volume
+            if self._normalization_enabled:
+                reference = state.history_reference
+                normalized,daily_point = reference.normalize(rolling,live_mode=self.live_mode,cutoff=instant)
+                results[NORMALIZED_TARGET] = normalized
+                if self.live_mode and reference.prepared_at_utc is not None and reference.prepared_at_utc>instant:
+                    reference = None  # no future denominator/provenance in a visible snapshot
         if ranges is not None:
             results.update((r.definition_id,r) for r in (ranges.range,ranges.p_range,ranges.n_range))
         return QuoteEngineSnapshot(
             self.session_date,symbol,instant,self._tiers.get(symbol,MembershipBand.OUTSIDE_UNI),
             MappingProxyType({t:results[t] for t in self.active_targets}),rolling,ranges,
-            state.observed_outcomes,len(state.samples),
+            state.observed_outcomes,len(state.samples),daily_point,reference,
         )

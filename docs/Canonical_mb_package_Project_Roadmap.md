@@ -36,6 +36,8 @@ data check. Automatic scheduling of preparation remains a later integration.
 
 **Verification update (2026-12-03):** Both optional automatic historical-reference preparation paths have passed offline qualification at `b02ae1b`: 430 workspace tests and 48 daily-runtime/flow tests. Independent live pilot results remain pending. Proceed to incremental all-symbol indicator calculation while retaining the existing selected-symbol reference path and leaving the running collection untouched.
 
+**December 4 engine update:** Initial incremental quote state passed 442/442 workspace tests at `179fe34`. Candidate adds compact dated normalization for #1 and a read-only finished-session comparison/timing probe (448 expected tests). See [Incremental quote engine](contracts/Incremental_Quote_Engine_2026-12-04.md). Actual journal comparison, live baseline update integration, persistence and all-symbol live operation remain pending. Daily collection and automatic history qualification are independent.
+
 This is the authoritative high-level project record. Weekly chats—named `week YYYY-MM-DD`—perform detailed planning, implementation, testing, and evidence review. Durable conclusions from those chats should be incorporated here periodically. A weekly plan does not change canonical architecture, status, or priorities until its durable conclusion is promoted into this roadmap.
 
 Status terms used here:

@@ -12,10 +12,11 @@ from datetime import date, datetime, time, timezone
 from .indicator_core import (
     IndicatorResult, calculate_regular_session_turnover,
     calculate_regular_session_volume, calculate_relative_regular_session_volume,
-    valid_share_count, calculate_rolling_quote_daily_ratio,
+    valid_share_count,
     calculate_overnight_reported_volume, calculate_overnight_share_turnover,
 )
-from .history_stats import DEFINITION_VERSION, BaselinePoint, PreparedBaseline
+from .history_stats import BaselinePoint, PreparedBaseline
+from .indicator_history_reference import baseline_matches, daily_candle_reference
 from .price_range_indicators import PriceRangeSnapshot, build_price_range_snapshot
 from .observation_overlay import ET, OHLCV_INTERVAL, ObservationOverlayData
 from .quote_volume_indicators import (
@@ -197,15 +198,8 @@ def _relative_volume(
     if baseline_error:
         status, reason = "unavailable", "Historical comparison could not be read: " + baseline_error
     elif baseline is not None:
-        if (baseline.symbol != overlay.symbol
-                or baseline.target_session != overlay.session_date
-                or baseline.lookback_sessions != 30
-                or baseline.definition_version != DEFINITION_VERSION
-                or baseline.provider != "Schwab"
-                or baseline.volume_basis != "schwab_price_history_5m_as_returned_v1"
-                or bounds is None
-                or (baseline.target_open_utc, baseline.target_close_utc) != bounds
-                or (overlay.cache is not None and overlay.cache.provider != baseline.provider)):
+        if not baseline_matches(baseline, symbol=overlay.symbol, session_date=overlay.session_date,
+                                bounds=bounds, cache_provider=overlay.cache.provider if overlay.cache else None):
             status, reason = "unavailable", "Historical comparison does not match this symbol, session, schedule or volume basis."
         elif live_mode and _utc(baseline.prepared_at_utc) > cutoff:
             reason = "Historical comparison had not been prepared by the evaluation time."
@@ -235,43 +229,11 @@ def _rolling_daily_ratio(
     rolling, *, accepted_baseline, requested_baseline, baseline_error,
     live_mode, cutoff,
 ):
-    """Reuse the prepared full-day point without acquiring or summing new bars.
-
-    A shortened target has no 16:00 point in the existing same-time curve.
-    Do not mistake its target-close cumulative median for a full-day median.
-    """
-    point = None
-    status = "waiting"
-    reason = "Historical full-session candle median has not been prepared."
-    if baseline_error:
-        status, reason = "unavailable", "Historical reference could not be read: " + baseline_error
-    elif accepted_baseline is None and requested_baseline is not None:
-        if live_mode and _utc(requested_baseline.prepared_at_utc) > cutoff:
-            reason = "Historical reference had not been prepared by the evaluation time."
-        else:
-            status, reason = "unavailable", "Historical reference does not match the symbol, session, schedule or basis."
-    elif accepted_baseline is not None:
-        if accepted_baseline.target_close_utc.astimezone(ET).time() != time(16, 0):
-            status, reason = "unavailable", (
-                "No full-day median in the shortened target-session reference; "
-                "the shortened target-close point is not a daily total."
-            )
-        else:
-            point = accepted_baseline.point_at(accepted_baseline.target_close_utc)
-            if point is None:
-                status, reason = "unavailable", "Prepared reference has no full-day boundary."
-            elif (point.expected_sessions != 30 or point.contributing_sessions != 30
-                  or point.missing_sessions or point.median_volume is None):
-                status, reason = "unavailable", (
-                    f"Full-day historical coverage: {point.contributing_sessions} of 30 prior sessions."
-                )
-            else:
-                status, reason = "ready", "Prepared full regular-session candle median."
-    result = calculate_rolling_quote_daily_ratio(
-        rolling.volume, point.median_volume if point is not None else None,
-        reference_status=status, reference_reason=reason,
+    reference = daily_candle_reference(
+        accepted_baseline=accepted_baseline, requested_baseline=requested_baseline,
+        baseline_error=baseline_error,
     )
-    return result, point
+    return reference.normalize(rolling, live_mode=live_mode, cutoff=cutoff)
 
 
 def build_volume_indicator_snapshot(
