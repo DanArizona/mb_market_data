@@ -179,6 +179,17 @@ class IncrementalQuoteEngine:
         self._history_watermark = None
         self._revision = -1
 
+    def register_poll_cadence(self, mapping):
+        """Add immutable run cadence metadata before consuming that run's events."""
+        for run, seconds in mapping.items():
+            seconds = tuple(seconds)
+            if (not seconds or any(type(s) is not int or not 0<=s<60 for s in seconds)
+                    or seconds != tuple(sorted(set(seconds)))):
+                raise ValueError("Invalid run cadence")
+            if run in self._poll_seconds and self._poll_seconds[run] != seconds:
+                raise ValueError("Recorded run cadence changed")
+            self._poll_seconds[run] = seconds
+
     @property
     def watermark(self):
         return max((t for t in (self._last_key[0] if self._last_key is not None else None,

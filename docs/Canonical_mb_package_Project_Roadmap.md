@@ -46,6 +46,8 @@ data check. Automatic scheduling of preparation remains a later integration.
 
 **December 4 persistence reproducibility:** A second independent full December 3 generation matched all four logical checksums and all counts, including 4,359,520 points and 190,504,960 bytes, PASS with `logical_generation_matches_comparison: true`. The planned offline fixed-reference persistence qualification is complete. Next develop and qualify isolated continuous calculation and transactional live persistence, with causal reference updates, restart/catch-up and concurrent reading. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md). No live qualification or controller changes implied.
 
+**December 4 independent live indicator pilot candidate:** Dedicated history controller worktree pinned at `79c80c8`; plan-only preflight accepted for both history flags. New independent live consumer uses a delayed read-only committed journal prefix, separate transactional WAL results, observed reference changes and explicit verified replay recovery. 473 expected tests; offline verification and live demonstration pending. Initial catch-up does not backdate historical references; late commit behind prefix stops the experiment. No changes to controller or source journals. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md).
+
 This is the authoritative high-level project record. Weekly chats—named `week YYYY-MM-DD`—perform detailed planning, implementation, testing, and evidence review. Durable conclusions from those chats should be incorporated here periodically. A weekly plan does not change canonical architecture, status, or priorities until its durable conclusion is promoted into this roadmap.
 
 Status terms used here:
