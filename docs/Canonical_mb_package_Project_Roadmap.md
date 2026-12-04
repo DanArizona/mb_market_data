@@ -44,6 +44,8 @@ data check. Automatic scheduling of preparation remains a later integration.
 
 **December 4 actual persistence qualification:** 459/459 tests PASS at `10c5c26`; December 3 full-session generation PASS, 4,359,520/4,359,520 points, 2,980 series, 190,504,960 bytes, all-row digest verification and unchanged source. Persistence 108.381 seconds; full build/verification 197.250 seconds. Readback MSFT and RETO demonstrates numeric values and preserved missing-reference quality. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md). Independent full-generation checksum comparison remains next; live persistence, restart/reader concurrency and plotting remain pending.
 
+**December 4 persistence reproducibility:** A second independent full December 3 generation matched all four logical checksums and all counts, including 4,359,520 points and 190,504,960 bytes, PASS with `logical_generation_matches_comparison: true`. The planned offline fixed-reference persistence qualification is complete. Next develop and qualify isolated continuous calculation and transactional live persistence, with causal reference updates, restart/catch-up and concurrent reading. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md). No live qualification or controller changes implied.
+
 This is the authoritative high-level project record. Weekly chats—named `week YYYY-MM-DD`—perform detailed planning, implementation, testing, and evidence review. Durable conclusions from those chats should be incorporated here periodically. A weekly plan does not change canonical architecture, status, or priorities until its durable conclusion is promoted into this roadmap.
 
 Status terms used here:
