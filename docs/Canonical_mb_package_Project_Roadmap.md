@@ -50,6 +50,8 @@ data check. Automatic scheduling of preparation remains a later integration.
 
 **December 4 live pilot offline verification:** 473/473 tests PASS at `f21a4e8`. Dedicated controller preflight and both automatic history implementations are offline-qualified. Controlled independent live indicator attachment, concurrent readback and interruption/catch-up remain pending; prioritize collection and preserve the fixed controller checkout. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md).
 
+**December 4 live partial-session milestone:** Independent all-symbol indicator process demonstrated live catch-up, continuous persistence, concurrent readback and interruption/recovery PASS (latest 925/925 events, 264,245 records, zero backlog). Controller used explicit late-start experimental checkpoint `d6cf90e`; morning coverage missing by design. Admission history reported five confirmed requests, four ready symbols and one incomplete at 11:33 ET. Remaining closeout evidence and explicit independent stop control pending. See [incremental engine evidence](contracts/Incremental_Quote_Engine_2026-12-04.md). No production release or full-session coverage claim.
+
 This is the authoritative high-level project record. Weekly chats—named `week YYYY-MM-DD`—perform detailed planning, implementation, testing, and evidence review. Durable conclusions from those chats should be incorporated here periodically. A weekly plan does not change canonical architecture, status, or priorities until its durable conclusion is promoted into this roadmap.
 
 Status terms used here:
