@@ -38,6 +38,8 @@ data check. Automatic scheduling of preparation remains a later integration.
 
 **December 4 engine update:** Initial incremental quote state passed 442/442 workspace tests at `179fe34`. Candidate adds compact dated normalization for #1 and a read-only finished-session comparison/timing probe (448 expected tests). See [Incremental quote engine](contracts/Incremental_Quote_Engine_2026-12-04.md). Actual journal comparison, live baseline update integration, persistence and all-symbol live operation remain pending. Daily collection and automatic history qualification are independent.
 
+**December 4 actual-journal engine qualification:** 448/448 workspace tests PASS at `c05553f`; read-only saved December 3 replay PASS, 596 symbols, 871,261 quote observations, zero mismatches across 65 sampled symbol checkpoints (39 numeric normalized comparisons), 28.609 seconds of quote-engine work, peak 13,180 retained counter samples. See [incremental quote engine evidence](contracts/Incremental_Quote_Engine_2026-12-04.md). This establishes offline sampled parity and throughput, not live concurrency, actual RAM, full-Uni historical coverage or persistence. Next develop separate versioned derived-series retention; preserve raw journals and independently qualify automatic history pilots.
+
 This is the authoritative high-level project record. Weekly chats—named `week YYYY-MM-DD`—perform detailed planning, implementation, testing, and evidence review. Durable conclusions from those chats should be incorporated here periodically. A weekly plan does not change canonical architecture, status, or priorities until its durable conclusion is promoted into this roadmap.
 
 Status terms used here:
