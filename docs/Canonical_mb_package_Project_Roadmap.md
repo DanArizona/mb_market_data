@@ -48,6 +48,8 @@ data check. Automatic scheduling of preparation remains a later integration.
 
 **December 4 independent live indicator pilot candidate:** Dedicated history controller worktree pinned at `79c80c8`; plan-only preflight accepted for both history flags. New independent live consumer uses a delayed read-only committed journal prefix, separate transactional WAL results, observed reference changes and explicit verified replay recovery. 473 expected tests; offline verification and live demonstration pending. Initial catch-up does not backdate historical references; late commit behind prefix stops the experiment. No changes to controller or source journals. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md).
 
+**December 4 live pilot offline verification:** 473/473 tests PASS at `f21a4e8`. Dedicated controller preflight and both automatic history implementations are offline-qualified. Controlled independent live indicator attachment, concurrent readback and interruption/catch-up remain pending; prioritize collection and preserve the fixed controller checkout. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md).
+
 This is the authoritative high-level project record. Weekly chats—named `week YYYY-MM-DD`—perform detailed planning, implementation, testing, and evidence review. Durable conclusions from those chats should be incorporated here periodically. A weekly plan does not change canonical architecture, status, or priorities until its durable conclusion is promoted into this roadmap.
 
 Status terms used here:
