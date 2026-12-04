@@ -153,6 +153,42 @@ def _reference_kind(sample, opening):
     return "first_observation"
 
 
+def eligible_quote_times(point, *, instant, opening, closing):
+    """Shared eligibility for quote-based indicators at an availability cutoff."""
+    available = _aware(point.available_at_utc)
+    scheduled = _aware(point.scheduled_at_utc)
+    if (available is None or scheduled is None or available > instant
+            or not opening <= scheduled < closing):
+        return None
+    received = _aware(point.response_received_at_utc)
+    if received is not None and not opening <= received < closing:
+        return None
+    return available, received
+
+
+def counter_sample(point, *, available, received):
+    """Normalize one eligible outcome; None is not a zero-volume sample."""
+    value = valid_volume_count(point.values.get("quote_total_volume"))
+    if (received is not None and received <= available
+            and point.status == "quote" and _realtime(point.values.get("realtime"))
+            and value is not None):
+        return QuoteCounterSample(
+            value, received, available, point.acquisition_id, point.channel,
+            _provider_time(point.values.get("quote_time_ms")),
+            _provider_time(point.values.get("quote_trade_time_ms")),
+            _provider_time(point.values.get("regular_market_trade_time_ms")),
+        )
+    return None
+
+
+def empty_rolling_window(seconds, status, reason):
+    return RollingQuoteWindow(
+        result_for(ROLLING_QUOTE_COUNTER_VOLUME, value=None, status=status,
+                   reason=reason, through_utc=None),
+        seconds, None, None, None, None, None, None, 0,
+    )
+
+
 def build_quote_counter_snapshot(
     overlay: ObservationOverlayData, *, bounds, cutoff: datetime,
     shares_outstanding: object, shares_reason: str,
@@ -164,11 +200,7 @@ def build_quote_counter_snapshot(
     def assemble(status, reason, reference=None, latest=None, kind="none",
                  samples=0, decreases=0, rolling=None):
         if rolling is None:
-            rolling = RollingQuoteWindow(
-                result_for(ROLLING_QUOTE_COUNTER_VOLUME, value=None, status=status,
-                           reason=reason, through_utc=None),
-                rolling_seconds, None, None, None, None, None, None, 0,
-            )
+            rolling = empty_rolling_window(rolling_seconds, status, reason)
         volume = calculate_quote_counter_volume(
             latest.value if latest is not None else None,
             reference.value if reference is not None else None,
@@ -191,26 +223,12 @@ def build_quote_counter_snapshot(
     samples = []
     outcomes = []
     for point in overlay.quote_points:
-        available = _aware(point.available_at_utc)
-        scheduled = _aware(point.scheduled_at_utc)
-        if (available is None or scheduled is None or available > instant
-                or not opening <= scheduled < closing):
+        times = eligible_quote_times(point, instant=instant, opening=opening, closing=closing)
+        if times is None:
             continue
-        received = _aware(point.response_received_at_utc)
-        # A failed attempt without a receipt can still expose a stale last value.
-        if received is not None and not opening <= received < closing:
-            continue
-        value = valid_volume_count(point.values.get("quote_total_volume"))
-        sample = None
-        if (received is not None and received <= available and received <= instant
-                and point.status == "quote" and _realtime(point.values.get("realtime"))
-                and value is not None):
-            sample = QuoteCounterSample(
-                value, received, available, point.acquisition_id, point.channel,
-                _provider_time(point.values.get("quote_time_ms")),
-                _provider_time(point.values.get("quote_trade_time_ms")),
-                _provider_time(point.values.get("regular_market_trade_time_ms")),
-            )
+        available, received = times
+        sample = counter_sample(point, available=available, received=received)
+        if sample is not None:
             samples.append(sample)
         outcomes.append((available, point.acquisition_id, sample is not None))
     if not samples:
