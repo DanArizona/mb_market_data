@@ -1617,3 +1617,16 @@ h1 {
     display: none !important;
   }
 }
+
+/* Original operator-supplied Find artwork; tint only for light-theme contrast. */
+.activity-find-icon {
+  display: block;
+  width: 1.75rem;
+  height: 1.75rem;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.theme-light .activity-find-icon {
+  filter: brightness(0);
+}

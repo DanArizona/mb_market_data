@@ -44,16 +44,21 @@ from mb_market_data.quote_dashboard_view import (
 ASSETS_DIRECTORY = Path(__file__).with_name("assets")
 ET = ZoneInfo("America/New_York")
 OVERLAY_CHANNELS = ("uni", "focus", "hot")
-ACTIVITY_SECTIONS = ("information", "graph", "replay", "backtest", "trading")
+ACTIVITY_SECTIONS = ("information", "find", "graph", "replay", "backtest", "trading")
+SIDEBAR_SECTIONS = tuple(section for section in ACTIVITY_SECTIONS if section != "replay")
 
 
 def _activity_button(
     html: Any, section: str, glyph: str, title: str, *,
-    active: bool, disabled: bool = False,
+    active: bool, disabled: bool = False, asset_url: str | None = None,
 ) -> Any:
     return html.Button(
         [
-            html.Span(glyph, className="activity-glyph", **{"aria-hidden": "true"}),
+            (
+                html.Img(src=asset_url, alt="", className="activity-find-icon", **{"aria-hidden": "true"})
+                if asset_url is not None else
+                html.Span(glyph, className="activity-glyph", **{"aria-hidden": "true"})
+            ),
             html.Span(title, className="activity-accessible-label"),
         ],
         id=f"activity-{section}",
@@ -129,44 +134,53 @@ def _overlay_channel_control(html: Any, dcc: Any, channel: str) -> Any:
     )
 
 
-def _overlay_display_controls(html: Any, dcc: Any, selected_symbol: str) -> Any:
-    """Reusable chart controls, mounted once in the workspace side panel."""
+def _find_controls(html: Any, dcc: Any, selected_symbol: str | None) -> Any:
+    """One mounted side-panel lookup sharing Membership's existing selection callback.
+
+    Keep the original internal component IDs so existing chart selection,
+    operator follow, and synchronization tests still exercise the same path.
+    """
+    return html.Div(
+        [
+            html.Label("Find symbol", htmlFor="observation-overlay-symbol"),
+            html.Div(
+                [
+                    dcc.Input(
+                        id="observation-overlay-symbol",
+                        type="text",
+                        value=selected_symbol or "",
+                        placeholder="Ticker",
+                        maxLength=20,
+                        autoComplete="off",
+                        n_submit=0,
+                        className="membership-search-input",
+                    ),
+                    html.Button(
+                        "Find",
+                        id="observation-overlay-symbol-apply",
+                        n_clicks=0,
+                        className="membership-find-button",
+                    ),
+                ],
+                className="membership-search-row",
+            ),
+            html.Small("Choose a listed member. Membership, Charts and Indicators share selection."),
+            html.Div(
+                "Select a listed member or enter a ticker in either search field.",
+                id="observation-overlay-search-status",
+                role="status",
+                className="membership-search-status",
+            ),
+        ],
+        className="overlay-session-control",
+    )
+
+
+def _overlay_display_controls(html: Any, dcc: Any) -> Any:
+    """Reusable chart controls, mounted once in the Graph Setups side panel."""
 
     return html.Div(
         [
-            html.Fieldset(
-                [
-                    html.Legend("Chart symbol"),
-                    html.Div(
-                        [
-                            dcc.Input(
-                                id="observation-overlay-symbol",
-                                type="text",
-                                value=selected_symbol,
-                                maxLength=20,
-                                autoComplete="off",
-                                n_submit=0,
-                                className="membership-search-input",
-                            ),
-                            html.Button(
-                                "Apply",
-                                id="observation-overlay-symbol-apply",
-                                n_clicks=0,
-                                className="membership-find-button",
-                            ),
-                        ],
-                        className="membership-search-row",
-                    ),
-                    html.Small("Choose a listed member. Charts and Membership share one symbol."),
-                    html.Div(
-                        "Select a listed member or enter a ticker in either search field.",
-                        id="observation-overlay-search-status",
-                        role="status",
-                        className="membership-search-status",
-                    ),
-                ],
-                className="overlay-session-control",
-            ),
             html.Fieldset(
                 [
                     html.Legend("Hover"),
@@ -395,13 +409,12 @@ def _membership_tier_grid(
                 className="ag-theme-quartz-dark market-grid membership-symbol-grid",
                 rowData=records,
                 columnDefs=[
-                    {"field": "symbol", "headerName": "Symbol", "width": 115,
-                     "pinned": "left", "cellClass": "symbol-cell",
-                     "rowDrag": drag_enabled},
-                    {"field": "last_price", "headerName": "Last", "type": "numericColumn", "width": 95},
-                    {"field": "description", "headerName": "Name", "minWidth": 130, "flex": 1},
+                    {"field": "symbol", "headerName": "Symbol", "minWidth": 95,
+                     "flex": 1, "cellClass": "symbol-cell", "rowDrag": drag_enabled},
+                    {"field": "last_price", "headerName": "Last", "type": "numericColumn",
+                     "minWidth": 70, "flex": 1},
                 ],
-                defaultColDef={"sortable": True, "filter": True, "floatingFilter": True, "resizable": True},
+                defaultColDef={"sortable": True, "filter": False, "floatingFilter": False, "resizable": True},
                 dashGridOptions={
                     "rowSelection": "single",
                     # The one selected row across all three grids is owned by
@@ -561,7 +574,7 @@ def _membership_panel(
                         html.H2("Membership explorer"),
                         html.P(
                             "Three exclusive tier lists and one shared Find. "
-                            "Select a ticker to inspect it in Membership and Charts."
+                            "Select a ticker to inspect it in Membership, Charts and Indicators."
                         ),
                     ]),
                     html.Span(
@@ -1216,6 +1229,7 @@ def create_quote_dashboard(
             html.Nav(
                 [
                     _activity_button(html, "information", "ⓘ", "Information", active=replay.observation_overlay is None),
+                    _activity_button(html, "find", "", "Find", active=False, asset_url=app.get_asset_url("find_icon.webp")),
                     _activity_button(html, "graph", "▥", "Graph Setups", active=replay.observation_overlay is not None),
                     _activity_button(html, "replay", "◷", "Time Controls", active=False, disabled=live_mode),
                     _activity_button(html, "backtest", "◇", "Backtest Settings", active=False),
@@ -1248,8 +1262,20 @@ def create_quote_dashboard(
                     ),
                     html.Section(
                         [
+                            html.H2("Find"),
+                            _find_controls(
+                                html, dcc, replay.observation_overlay.symbol
+                                if replay.observation_overlay is not None else None,
+                            ),
+                        ],
+                        id="sidebar-find",
+                        className="side-section",
+                        style={"display": "none"},
+                    ),
+                    html.Section(
+                        [
                             html.H2("Graph Setups"),
-                            _overlay_display_controls(html, dcc, replay.observation_overlay.symbol) if replay.observation_overlay is not None
+                            _overlay_display_controls(html, dcc) if replay.observation_overlay is not None
                             else html.P("Load a session with Observation Overlay evidence to configure a chart."),
                         ],
                         id="sidebar-graph",
@@ -2061,23 +2087,13 @@ def create_quote_dashboard(
         *[Output(f"membership-{tier}-grid", "scrollTo") for tier in TIERS],
         Output("membership-search-symbol", "value"),
         Output("chart-symbol-current", "children"),
-        *(
-            [
-                Output("observation-overlay-symbol", "value"),
-                Output("observation-overlay-search-status", "children"),
-            ]
-            if replay.observation_overlay is not None else []
-        ),
+        Output("observation-overlay-symbol", "value"),
+        Output("observation-overlay-search-status", "children"),
         *[Input(f"membership-{tier}-grid", "cellClicked") for tier in TIERS],
         Input("membership-find-button", "n_clicks"),
         Input("membership-search-symbol", "n_submit"),
-        *(
-            [
-                Input("observation-overlay-symbol-apply", "n_clicks"),
-                Input("observation-overlay-symbol", "n_submit"),
-            ]
-            if replay.observation_overlay is not None else []
-        ),
+        Input("observation-overlay-symbol-apply", "n_clicks"),
+        Input("observation-overlay-symbol", "n_submit"),
         *(
             [
                 Input("membership-drag-request", "data"),
@@ -2085,10 +2101,7 @@ def create_quote_dashboard(
             ] if operator_enabled else []
         ),
         State("membership-search-symbol", "value"),
-        *(
-            [State("observation-overlay-symbol", "value")]
-            if replay.observation_overlay is not None else []
-        ),
+        State("observation-overlay-symbol", "value"),
         prevent_initial_call=True,
     )
     def select_membership_symbol(*args: Any) -> tuple[Any, ...]:
@@ -2101,13 +2114,13 @@ def create_quote_dashboard(
         trigger = ctx.triggered_id
         count = len(TIERS)
         clicks = args[:count]
-        selection_input_end = count + (4 if has_chart else 2)
+        selection_input_end = count + 4
         proposed_drag = args[selection_input_end] if operator_enabled else None
         follow_request = args[selection_input_end + 1] if operator_enabled else None
         search_text = args[selection_input_end + (2 if operator_enabled else 0)]
-        graph_text = args[selection_input_end + (3 if operator_enabled else 1)] if has_chart else None
+        find_text = args[selection_input_end + (3 if operator_enabled else 1)]
         no_scroll = (no_update,) * count
-        output_count = count * 2 + 4 + (2 if has_chart else 0)
+        output_count = count * 2 + 6
 
         following = trigger == "operator-follow-request"
         if operator_enabled and trigger in {
@@ -2121,10 +2134,10 @@ def create_quote_dashboard(
         elif trigger in {"membership-find-button", "membership-search-symbol"}:
             raw = search_text
             from_grid = False
-        elif has_chart and trigger in {
+        elif trigger in {
             "observation-overlay-symbol-apply", "observation-overlay-symbol"
         }:
-            raw = graph_text
+            raw = find_text
             from_grid = False
         else:
             raw = None
@@ -2153,7 +2166,8 @@ def create_quote_dashboard(
                 *no_scroll,
                 attempted,
                 chart_symbol if chart_symbol else "None loaded",
-                *((attempted, message) if has_chart else ()),
+                attempted,
+                message,
             )
 
         if not attempted or len(attempted) > 20:
@@ -2222,7 +2236,8 @@ def create_quote_dashboard(
             *scroll,
             symbol,
             symbol if has_chart else "None loaded",
-            *((symbol, message) if has_chart else ()),
+            symbol,
+            message,
         )
 
     @app.callback(
@@ -2249,7 +2264,7 @@ def create_quote_dashboard(
     @app.callback(
         Output("overlay-sidebar", "style"),
         Output("replay-controls-panel", "style"),
-        *[Output(f"sidebar-{section}", "style") for section in ("information", "graph", "backtest", "trading")],
+        *[Output(f"sidebar-{section}", "style") for section in SIDEBAR_SECTIONS],
         *[Output(f"activity-{section}", "className") for section in ACTIVITY_SECTIONS],
         Input("activity-section", "data"),
     )
@@ -2260,7 +2275,7 @@ def create_quote_dashboard(
         return (
             hidden if selected == "replay" else visible,
             {"display": "grid"} if selected == "replay" else hidden,
-            *[visible if selected == section else hidden for section in ("information", "graph", "backtest", "trading")],
+            *[visible if selected == section else hidden for section in SIDEBAR_SECTIONS],
             *[
                 "activity-button" + (" activity-button-selected" if selected == section else "")
                 for section in ACTIVITY_SECTIONS

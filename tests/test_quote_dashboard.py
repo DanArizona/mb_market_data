@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -291,6 +292,127 @@ class TestQuoteDashboard(unittest.TestCase):
             self.assertEqual(find_id(membership, f"membership-{tier}-grid")["props"]["selectedRows"], [])
         self.assertIn("READ-ONLY", json.dumps(membership))
         self.assertIn("status unknown", json.dumps(membership))
+
+    def test_find_activity_owns_lookup_and_compact_grids_retain_symbol_identity(self) -> None:
+        def find_id(node: Any, identifier: str) -> Any:
+            if isinstance(node, dict):
+                if node.get("props", {}).get("id") == identifier:
+                    return node
+                for child in node.values():
+                    found = find_id(child, identifier)
+                    if found is not None:
+                        return found
+            elif isinstance(node, list):
+                for child in node:
+                    found = find_id(child, identifier)
+                    if found is not None:
+                        return found
+            return None
+
+        controller = three_tier_controller(with_overlay=True)
+        controller.finish()
+        app = create_quote_dashboard(controller)
+        client = app.server.test_client()
+        layout = client.get("/_dash-layout")
+        self.addCleanup(layout.close)
+        self.assertEqual(layout.status_code, 200)
+        tree = layout.get_json()
+        find = find_id(tree, "sidebar-find")
+        graph = find_id(tree, "sidebar-graph")
+        self.assertIsNotNone(find_id(find, "observation-overlay-symbol"))
+        self.assertIsNotNone(find_id(find, "observation-overlay-symbol-apply"))
+        self.assertIsNone(find_id(graph, "observation-overlay-symbol"))
+        self.assertIsNotNone(find_id(graph, "observation-overlay-units"))
+        self.assertIsNotNone(find_id(tree, "membership-search-symbol"))
+        self.assertEqual(layout.data.count(b'"id":"observation-overlay-symbol"'), 1)
+        button = find_id(tree, "activity-find")
+        self.assertIn("find_icon.webp", json.dumps(button))
+        self.assertEqual(button["props"]["aria-label"], "Find")
+        icon = client.get("/assets/find_icon.webp")
+        self.addCleanup(icon.close)
+        self.assertEqual(icon.status_code, 200)
+        self.assertEqual(hashlib.sha256(icon.data).hexdigest(),
+                         "7acec42e7d1602f39601a1b2b529f940b37202004e9abdade60e4e77aa49a72d")
+        for tier in ("uni", "focus", "hot"):
+            grid = find_id(tree, f"membership-{tier}-grid")["props"]
+            self.assertEqual([col["field"] for col in grid["columnDefs"]], ["symbol", "last_price"])
+            self.assertFalse(grid["defaultColDef"]["filter"])
+            self.assertFalse(grid["defaultColDef"]["floatingFilter"])
+            self.assertEqual(grid["dashGridOptions"]["getRowId"], {"function": "params.data.symbol"})
+            self.assertFalse(grid["columnDefs"][0]["rowDrag"])
+        # Selecting the Find activity changes only panel visibility.
+        before = controller.snapshot().applied_event_count
+        callback = app.callback_map["activity-section.data"]
+        response = client.post("/_dash-update-component", json={
+            "output": "activity-section.data",
+            "outputs": {"id": "activity-section", "property": "data"},
+            "inputs": [
+                dict(item, value=1 if item["id"] == "activity-find" else None)
+                for item in callback["inputs"]
+            ],
+            "state": [],
+            "changedPropIds": ["activity-find.n_clicks"],
+        })
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["response"]["activity-section"]["data"], "find")
+        key, callback = next(
+            (key, item) for key, item in app.callback_map.items()
+            if any(value["id"] == "activity-section" for value in item["inputs"])
+        )
+        displayed = client.post("/_dash-update-component", json={
+            "output": key,
+            "outputs": [
+                {"id": out.component_id, "property": out.component_property}
+                for out in callback["output"]
+            ],
+            "inputs": [{"id": "activity-section", "property": "data", "value": "find"}],
+            "state": [],
+            "changedPropIds": ["activity-section.data"],
+        })
+        self.addCleanup(displayed.close)
+        self.assertEqual(displayed.status_code, 200)
+        updates = displayed.get_json()["response"]
+        self.assertEqual(updates["sidebar-find"]["style"], {"display": "block"})
+        self.assertEqual(updates["sidebar-graph"]["style"], {"display": "none"})
+        self.assertIn("activity-button-selected", updates["activity-find"]["className"])
+        self.assertEqual(controller.snapshot().applied_event_count, before)
+
+    def test_find_side_panel_works_without_chart_evidence(self) -> None:
+        controller = three_tier_controller()
+        controller.finish()
+        app = create_quote_dashboard(controller)
+        client = app.server.test_client()
+        key, callback = next(
+            (key, value) for key, value in app.callback_map.items()
+            if isinstance(value["output"], list)
+            and any(item.component_id == "membership-selected-symbol" for item in value["output"])
+        )
+        response = client.post("/_dash-update-component", json={
+            "output": key,
+            "outputs": [
+                {"id": item.component_id, "property": item.component_property}
+                for item in callback["output"]
+            ],
+            "changedPropIds": ["observation-overlay-symbol.n_submit"],
+            "inputs": [
+                dict(item, value=1 if item["id"] == "observation-overlay-symbol" else None)
+                for item in callback["inputs"]
+            ],
+            "state": [
+                dict(item, value="ccc" if item["id"] == "observation-overlay-symbol" else None)
+                for item in callback["state"]
+            ],
+        })
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code, 200)
+        updates = response.get_json()["response"]
+        self.assertEqual(updates["membership-selected-symbol"]["data"], "CCC")
+        self.assertEqual(updates["membership-hot-grid"]["selectedRows"], {"ids": ["CCC"]})
+        self.assertEqual(updates["membership-search-symbol"]["value"], "CCC")
+        self.assertEqual(updates["observation-overlay-symbol"]["value"], "CCC")
+        self.assertIsNone(controller.snapshot().observation_overlay)
+        self.assertEqual(controller.snapshot().state.channel_revisions["hot"].revision, 0)
 
     def test_clicking_membership_symbol_selects_exactly_one_grid_and_inspector(self) -> None:
         controller = three_tier_controller()
@@ -745,7 +867,7 @@ class TestQuoteDashboard(unittest.TestCase):
                 "outputs": {"id": "activity-section", "property": "data"},
                 "inputs": [
                     {"id": f"activity-{section}", "property": "n_clicks", "value": 1 if section == "replay" else None}
-                    for section in ("information", "graph", "replay", "backtest", "trading")
+                    for section in ("information", "find", "graph", "replay", "backtest", "trading")
                 ],
                 "changedPropIds": ["activity-replay.n_clicks"],
                 "state": [],
@@ -932,7 +1054,7 @@ class TestQuoteDashboard(unittest.TestCase):
         self.assertNotIn(b"observation-overlay-uni-visible", layout.data)
         for tab in ("Membership", "Charts", "Indicators", "Monitor", "Alerts"):
             self.assertIn(f'"label":"{tab}"'.encode(), layout.data)
-        for activity in ("information", "graph", "replay", "backtest", "trading"):
+        for activity in ("information", "find", "graph", "replay", "backtest", "trading"):
             self.assertIn(f'"id":"activity-{activity}"'.encode(), layout.data)
 
         def find_component(node: Any, component_id: str) -> Any:
