@@ -230,7 +230,9 @@ def main(argv: list[str] | None = None) -> int:
         poll_seconds_by_run = reader.poll_seconds_by_run() if overlay_symbol else {}
         historical_reader = None
         historical_close = None
-        if args.historical_evidence_root is not None:
+        # Optional historical evidence must not change legacy/live callers.
+        historical_evidence_root = getattr(args, "historical_evidence_root", None)
+        if historical_evidence_root is not None:
             from mb_market_data.overlay_historical_evidence import HistoricalEvidenceReader
             data_root = args.database.resolve().parent.parent.parent
             matched = inspect_session(data_root,reader.session_date)
@@ -241,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
             if bounds is None:
                 raise ValueError("Historical evidence completion needs matched regular session bounds")
             opens,historical_close = bounds
-            historical_reader = HistoricalEvidenceReader(args.historical_evidence_root,
+            historical_reader = HistoricalEvidenceReader(historical_evidence_root,
                 session_date=reader.session_date,opens=opens,closes=historical_close,
                 daily_events_path=matched.nasdaq_events_path)
 
