@@ -1234,7 +1234,7 @@ def create_quote_dashboard(
             html.Nav(
                 [
                     _activity_button(html, "information", "ⓘ", "Information", active=replay.observation_overlay is None),
-                    _activity_button(html, "find", "", "Find", active=False, asset_url=app.get_asset_url("find_icon.webp")),
+                    _activity_button(html, "find", "", "Find", active=False, asset_url=app.get_asset_url("find_icon_8db0c2.webp")),
                     _activity_button(html, "graph", "▥", "Graph Setups", active=replay.observation_overlay is not None),
                     _activity_button(html, "replay", "◷", "Time Controls", active=False, disabled=live_mode),
                     _activity_button(html, "backtest", "◇", "Backtest Settings", active=False),

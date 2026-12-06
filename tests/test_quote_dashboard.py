@@ -326,13 +326,13 @@ class TestQuoteDashboard(unittest.TestCase):
         self.assertIsNotNone(find_id(tree, "membership-search-symbol"))
         self.assertEqual(layout.data.count(b'"id":"observation-overlay-symbol"'), 1)
         button = find_id(tree, "activity-find")
-        self.assertIn("find_icon.webp", json.dumps(button))
+        self.assertIn("find_icon_8db0c2.webp", json.dumps(button))
         self.assertEqual(button["props"]["aria-label"], "Find")
-        icon = client.get("/assets/find_icon.webp")
+        icon = client.get("/assets/find_icon_8db0c2.webp")
         self.addCleanup(icon.close)
         self.assertEqual(icon.status_code, 200)
         self.assertEqual(hashlib.sha256(icon.data).hexdigest(),
-                         "7acec42e7d1602f39601a1b2b529f940b37202004e9abdade60e4e77aa49a72d")
+                         "b9ccbe8eeaf43c28ca7493d6a7c61f78b2ee07bdf8c33b6ac1fed2ff425fd727")
         for tier in ("uni", "focus", "hot"):
             grid = find_id(tree, f"membership-{tier}-grid")["props"]
             self.assertEqual([col["field"] for col in grid["columnDefs"]], ["symbol", "last_price"])
