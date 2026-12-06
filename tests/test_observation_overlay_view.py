@@ -192,7 +192,7 @@ class TestObservationOverlayView(unittest.TestCase):
         self.assertEqual(first_line.uid, lines[0].uid)
         self.assertEqual(first_line.legendgroup, lines[0].legendgroup)
         self.assertTrue(lines[0].showlegend)
-        self.assertEqual(lines[0].line.color, "#d100d1")
+        self.assertEqual(lines[0].line.color, "#C3C3C3")
         self.assertEqual(lines[0].line.width, 3.5)
         self.assertFalse(lines[0].connectgaps)
         self.assertEqual(list(lines[0].x), [event.start_et, event.end_et, None,
@@ -202,6 +202,8 @@ class TestObservationOverlayView(unittest.TestCase):
         self.assertEqual(lines[0].customdata[3][1], "09:32:00.000")
         self.assertEqual(first_figure.layout.uirevision, updated.layout.uirevision)
         diamond, = [trace for trace in updated.data if trace.name == "Nasdaq halt first observed"]
+        self.assertEqual(diamond.marker.color, "#C3C3C3")
+        self.assertEqual(diamond.marker.line.color, "#C3C3C3")
         self.assertNotIn(diamond.legendgroup, [trace.legendgroup for trace in lines])
         last_quote_index = max(index for index, trace in enumerate(updated.data)
                                if trace.name.endswith(" quote"))

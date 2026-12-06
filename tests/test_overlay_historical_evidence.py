@@ -174,6 +174,7 @@ class HistoricalCompletionTests(unittest.TestCase):
         self.assertIsNone(resolve_halt_segments(value,off_hours=True)[0].price)
         fig=build_observation_overlay_figure(value,detailed_hover=True)
         trace,=[t for t in fig.data if t.name=="Nasdaq halts (price unavailable)"]
+        self.assertEqual(trace.line.color,"#C3C3C3")
         self.assertEqual(trace.yaxis,"y4")
         self.assertEqual(trace.legendgroup,"nasdaq-halts")
         self.assertEqual(tuple(fig.layout.yaxis4.range),(0,1))
