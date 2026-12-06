@@ -42,6 +42,9 @@ from mb_market_data.overlay_halts import OverlayHaltInterval, merge_live_halt_in
 ET = ZoneInfo("America/New_York")
 UTC = timezone.utc
 OHLCV_CACHE_VERSION = "observation-overlay-ohlcv-v1"
+HISTORICAL_REGULAR_CACHE_VERSION = "observation-overlay-regular-ohlcv-v1"
+HISTORICAL_REGULAR_SOURCE = "Shared history: native Schwab five-minute regular-session OHLCV"
+HISTORICAL_MINUTE_SOURCE = "Schwab historical 1-minute OHLCV aggregated to 5 minutes"
 OHLCV_FREQUENCY_MINUTES = 5
 OHLCV_INTERVAL = timedelta(minutes=OHLCV_FREQUENCY_MINUTES)
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
@@ -184,7 +187,7 @@ class ObservationOverlayOHLCVCache:
 
     def __post_init__(self) -> None:
         normalized_symbol = _symbol(self.symbol)
-        if self.cache_version != OHLCV_CACHE_VERSION:
+        if self.cache_version not in (OHLCV_CACHE_VERSION, HISTORICAL_REGULAR_CACHE_VERSION):
             raise ValueError(
                 f"unsupported OHLCV cache version: {self.cache_version!r}"
             )
@@ -208,7 +211,12 @@ class ObservationOverlayOHLCVCache:
             raise ValueError("OHLCV request bounds must be on session_date")
         if self.frequency_minutes != OHLCV_FREQUENCY_MINUTES:
             raise ValueError("Observation Overlay MVP requires five-minute data")
-        if self.extended_hours is not True:
+        if self.cache_version == HISTORICAL_REGULAR_CACHE_VERSION:
+            if self.extended_hours is not False or source != HISTORICAL_REGULAR_SOURCE:
+                raise ValueError("Regular-session historical cache requires explicit native source provenance")
+            if acquired < request_end:
+                raise ValueError("Regular-session historical evidence must be acquired after close")
+        elif self.extended_hours is not True:
             raise ValueError("Observation Overlay MVP requires extended hours")
 
         candles = tuple(self.candles)
@@ -222,6 +230,8 @@ class ObservationOverlayOHLCVCache:
                 raise ValueError("candle is not on cache session_date")
             if not request_start <= candle.start_et < request_end:
                 raise ValueError("candle lies outside OHLCV request bounds")
+            if self.cache_version == HISTORICAL_REGULAR_CACHE_VERSION and candle.end_et > request_end:
+                raise ValueError("Regular-session historical candle crosses session close")
             if previous_start is not None and candle.start_et <= previous_start:
                 raise ValueError("candles must be unique and strictly ordered")
             previous_start = candle.start_et
@@ -460,6 +470,8 @@ class ObservationOverlayProjector:
         """
         if not isinstance(cache, ObservationOverlayOHLCVCache):
             raise TypeError("Live OHLCV update must use a validated cache")
+        if cache.cache_version != OHLCV_CACHE_VERSION:
+            raise ValueError("Historical regular-session cache cannot be installed as live evidence")
         if cache.symbol != self.symbol or cache.session_date != self.session_date:
             raise ValueError("Live OHLCV cache symbol/session identity mismatch")
         if cache.acquired_at_utc.astimezone(ET).date() != self.session_date:

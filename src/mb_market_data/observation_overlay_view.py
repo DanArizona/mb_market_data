@@ -15,6 +15,8 @@ from zoneinfo import ZoneInfo
 from mb_market_data.observation_overlay import (
     MEMBERSHIP_BAND_COLORS,
     OHLCV_INTERVAL,
+    HISTORICAL_MINUTE_SOURCE,
+    HISTORICAL_REGULAR_SOURCE,
     MembershipBand,
     ObservationOverlayData,
     OverlayQuotePoint,
@@ -1113,12 +1115,16 @@ def build_observation_overlay_figure(
             col=1,
         )
         figure.data[-1].xaxis = "x3"
-        candle_source = (
-            "Retrospective Schwab one-minute aggregation; interval-end replay convention; "
-            + "acquired " + overlay.cache.acquired_at_utc.astimezone(ET).strftime("%Y-%m-%d %H:%M:%S ET")
-            if overlay.historical_evidence_note is not None and overlay.cache is not None
-            else "Schwab 5-minute price history; available at interval end"
-        )
+        candle_source = "Schwab 5-minute price history; available at interval end"
+        if overlay.historical_evidence_note is not None and overlay.cache is not None:
+            if overlay.cache.source == HISTORICAL_MINUTE_SOURCE:
+                candle_source = "Retrospective Schwab one-minute aggregation"
+            elif overlay.cache.source == HISTORICAL_REGULAR_SOURCE:
+                candle_source = "Shared history; native regular-session Schwab five-minute data"
+            else:
+                candle_source = "Saved live cache; native Schwab five-minute data"
+            candle_source += ("; interval-end replay convention; acquired "
+                              + overlay.cache.acquired_at_utc.astimezone(ET).strftime("%Y-%m-%d %H:%M:%S ET"))
         candle_standard = (
             "<b>5-minute OHLCV</b><br>%{customdata[5]} ET<br>"
             "Open %{open}<br>High %{high}<br>Low %{low}<br>Close %{close}"

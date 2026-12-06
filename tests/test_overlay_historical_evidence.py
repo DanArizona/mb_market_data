@@ -188,7 +188,8 @@ class HistoricalCompletionTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             parse_args(["day.sqlite3","--overlay-symbol","TEST","--historical-evidence-root","evidence",
                         "--real-time-data-root","data"])
-        value=replace(fixture.overlay(),historical_evidence_note="synthetic")
+        value=fixture.overlay()
+        value=replace(value,cache=replace(value.cache,source=SOURCE),historical_evidence_note="synthetic")
         fig=build_observation_overlay_figure(value,detailed_hover=True,shift_hover=True)
         self.assertTrue(any("Retrospective Schwab one-minute aggregation" in (t.hovertemplate or "")
                             for t in fig.data if t.name=="5-minute OHLC"))

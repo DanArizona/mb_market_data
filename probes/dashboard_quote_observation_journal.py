@@ -243,9 +243,12 @@ def main(argv: list[str] | None = None) -> int:
             if bounds is None:
                 raise ValueError("Historical evidence completion needs matched regular session bounds")
             opens,historical_close = bounds
+            saved_plan = json.loads(Path(matched.plan_path).read_text(encoding="utf-8"))
+            saved_live_root = saved_plan.get("overlay_ohlcv_evidence_root")
             historical_reader = HistoricalEvidenceReader(historical_evidence_root,
                 session_date=reader.session_date,opens=opens,closes=historical_close,
-                daily_events_path=matched.nasdaq_events_path)
+                daily_events_path=matched.nasdaq_events_path,
+                market_data_root=data_root,live_ohlcv_root=saved_live_root)
 
         def make_overlay_projector(selected_symbol: str) -> ObservationOverlayProjector:
             """Use only the exact selected-symbol/date cache and halt evidence."""
