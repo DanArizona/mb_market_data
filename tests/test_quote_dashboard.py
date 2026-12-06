@@ -350,7 +350,7 @@ class TestQuoteDashboard(unittest.TestCase):
                 dict(item, value=1 if item["id"] == "activity-find" else None)
                 for item in callback["inputs"]
             ],
-            "state": [],
+            "state": [{"id": "activity-section", "property": "data", "value": "graph"}],
             "changedPropIds": ["activity-find.n_clicks"],
         })
         self.addCleanup(response.close)
@@ -870,7 +870,7 @@ class TestQuoteDashboard(unittest.TestCase):
                     for section in ("information", "find", "graph", "replay", "backtest", "trading")
                 ],
                 "changedPropIds": ["activity-replay.n_clicks"],
-                "state": [],
+                "state": [{"id": "activity-section", "property": "data", "value": "graph"}],
             },
         )
         self.addCleanup(selected.close)
@@ -902,6 +902,101 @@ class TestQuoteDashboard(unittest.TestCase):
         self.assertEqual(updates["replay-controls-panel"]["style"], {"display": "grid"})
         self.assertIn("activity-button-selected", updates["activity-replay"]["className"])
         self.assertEqual(controller.snapshot().applied_event_count, original)
+
+    def test_activity_panels_retract_switch_and_reopen_without_mutating_workspace(self) -> None:
+        controller = overlay_controller()
+        controller.finish()
+        before = controller.snapshot()
+        app = create_quote_dashboard(controller)
+        client = app.server.test_client()
+        selector = app.callback_map["activity-section.data"]
+        key, display = next(
+            (key, value) for key, value in app.callback_map.items()
+            if any(item["id"] == "activity-section" for item in value["inputs"])
+        )
+        sections = ("information", "find", "graph", "replay", "backtest", "trading")
+        current = "graph"
+        # Exercise all panels, including the separately mounted replay controls.
+        for clicked, expected in (
+            ("graph", "retracted"), ("find", "find"), ("find", "retracted"),
+            ("information", "information"), ("graph", "graph"),
+            ("replay", "replay"), ("replay", "retracted"),
+            ("backtest", "backtest"), ("trading", "trading"),
+            ("trading", "retracted"), ("graph", "graph"),
+        ):
+            with self.subTest(current=current, clicked=clicked):
+                response = client.post("/_dash-update-component", json={
+                    "output": "activity-section.data",
+                    "outputs": {"id": "activity-section", "property": "data"},
+                    "inputs": [
+                        dict(item, value=1 if item["id"] == f"activity-{clicked}" else None)
+                        for item in selector["inputs"]
+                    ],
+                    "state": [{"id": "activity-section", "property": "data", "value": current}],
+                    "changedPropIds": [f"activity-{clicked}.n_clicks"],
+                })
+                self.addCleanup(response.close)
+                self.assertEqual(response.status_code, 200)
+                current = response.get_json()["response"]["activity-section"]["data"]
+                self.assertEqual(current, expected)
+                rendered = client.post("/_dash-update-component", json={
+                    "output": key,
+                    "outputs": [
+                        {"id": item.component_id, "property": item.component_property}
+                        for item in display["output"]
+                    ],
+                    "inputs": [{"id": "activity-section", "property": "data", "value": current}],
+                    "state": [],
+                    "changedPropIds": ["activity-section.data"],
+                })
+                self.addCleanup(rendered.close)
+                self.assertEqual(rendered.status_code, 200)
+                updates = rendered.get_json()["response"]
+                self.assertEqual(updates["dashboard-page"]["data-panels-retracted"],
+                                 "true" if expected == "retracted" else "false")
+                self.assertEqual(updates["overlay-sidebar"]["style"]["display"],
+                                 "none" if expected in ("retracted", "replay") else "block")
+                self.assertEqual(updates["replay-controls-panel"]["style"]["display"],
+                                 "grid" if expected == "replay" else "none")
+                for section in sections:
+                    button = updates[f"activity-{section}"]
+                    self.assertEqual(button["aria-expanded"], "true" if section == expected else "false")
+                    self.assertEqual("activity-button-selected" in button["className"], section == expected)
+                    if section != "replay":
+                        self.assertEqual(updates[f"sidebar-{section}"]["style"]["display"],
+                                         "block" if section == expected else "none")
+                # Only styles, button state and the layout attribute change.
+                self.assertNotIn("membership-selected-symbol", updates)
+                self.assertNotIn("observation-overlay-symbol", updates)
+                self.assertNotIn("observation-overlay-units", updates)
+                self.assertNotIn("theme-preference", updates)
+        after = controller.snapshot()
+        self.assertEqual(after.applied_event_count, before.applied_event_count)
+        self.assertEqual(after.observation_overlay.symbol, before.observation_overlay.symbol)
+        stylesheet = client.get("/assets/quote_dashboard.css")
+        self.addCleanup(stylesheet.close)
+        self.assertIn(b'.dashboard-shell[data-panels-retracted="true"]', stylesheet.data)
+        self.assertIn(b'grid-template-columns: 3.6rem minmax(0, 1fr);', stylesheet.data)
+
+    def test_live_activity_cannot_open_disabled_time_controls(self) -> None:
+        controller = overlay_controller()
+        controller.finish()
+        controller.activate_live_readonly()
+        app = create_quote_dashboard(controller, live_mode=True)
+        client = app.server.test_client()
+        selector = app.callback_map["activity-section.data"]
+        response = client.post("/_dash-update-component", json={
+            "output": "activity-section.data",
+            "outputs": {"id": "activity-section", "property": "data"},
+            "inputs": [
+                dict(item, value=1 if item["id"] == "activity-replay" else None)
+                for item in selector["inputs"]
+            ],
+            "state": [{"id": "activity-section", "property": "data", "value": "find"}],
+            "changedPropIds": ["activity-replay.n_clicks"],
+        })
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code, 204)
 
     def test_operational_health_refreshes_while_replay_is_paused_without_advancing_it(self):
         controller = two_event_controller()

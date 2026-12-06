@@ -1630,3 +1630,16 @@ h1 {
 .theme-light .activity-find-icon {
   filter: brightness(0);
 }
+
+/* A retracted activity has no settings column.  Change the shell's tracks,
+   not the mounted controls; the theme class remains independently owned. */
+.dashboard-shell[data-panels-retracted="true"] {
+  grid-template-columns: 3.6rem minmax(0, 1fr);
+  grid-template-rows: auto minmax(70vh, 1fr);
+}
+
+.dashboard-shell[data-panels-retracted="true"] > .main-workspace {
+  grid-column: 2;
+  grid-row: 2;
+  margin: 0 0 0 0.35rem;
+}

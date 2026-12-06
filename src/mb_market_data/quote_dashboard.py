@@ -46,6 +46,7 @@ ET = ZoneInfo("America/New_York")
 OVERLAY_CHANNELS = ("uni", "focus", "hot")
 ACTIVITY_SECTIONS = ("information", "find", "graph", "replay", "backtest", "trading")
 SIDEBAR_SECTIONS = tuple(section for section in ACTIVITY_SECTIONS if section != "replay")
+ACTIVITY_RETRACTED = "retracted"
 
 
 def _activity_button(
@@ -66,7 +67,11 @@ def _activity_button(
         title=title,
         type="button",
         **({"disabled": True} if disabled else {}),
-        **{"aria-label": title},
+        **{
+            "aria-label": title,
+            "aria-controls": "replay-controls-panel" if section == "replay" else f"sidebar-{section}",
+            "aria-expanded": "true" if active else "false",
+        },
     )
 
 
@@ -1676,6 +1681,7 @@ def create_quote_dashboard(
         ],
         id="dashboard-page",
         className="dashboard-shell theme-dark",
+        **{"data-panels-retracted": "false"},
     )
 
     if acquisition_health_reader:
@@ -2255,31 +2261,41 @@ def create_quote_dashboard(
     @app.callback(
         Output("activity-section", "data"),
         *[Input(f"activity-{section}", "n_clicks") for section in ACTIVITY_SECTIONS],
+        State("activity-section", "data"),
         prevent_initial_call=True,
     )
-    def select_activity(*_clicks: int | None) -> str | Any:
+    def select_activity(*args: Any) -> str | Any:
+        """Toggle the chosen panel without remounting any controls."""
+        current = args[-1]
         selected = str(ctx.triggered_id or "").removeprefix("activity-")
-        return selected if selected in ACTIVITY_SECTIONS else no_update
+        if selected not in ACTIVITY_SECTIONS or (live_mode and selected == "replay"):
+            return no_update
+        return ACTIVITY_RETRACTED if selected == current else selected
 
     @app.callback(
         Output("overlay-sidebar", "style"),
         Output("replay-controls-panel", "style"),
         *[Output(f"sidebar-{section}", "style") for section in SIDEBAR_SECTIONS],
         *[Output(f"activity-{section}", "className") for section in ACTIVITY_SECTIONS],
+        *[Output(f"activity-{section}", "aria-expanded") for section in ACTIVITY_SECTIONS],
+        Output("dashboard-page", "data-panels-retracted"),
         Input("activity-section", "data"),
     )
     def display_activity(selected: str | None) -> tuple[Any, ...]:
-        selected = selected if selected in ACTIVITY_SECTIONS else "information"
+        if selected not in (*ACTIVITY_SECTIONS, ACTIVITY_RETRACTED) or (live_mode and selected == "replay"):
+            selected = "information"
         visible = {"display": "block"}
         hidden = {"display": "none"}
         return (
-            hidden if selected == "replay" else visible,
+            visible if selected in SIDEBAR_SECTIONS else hidden,
             {"display": "grid"} if selected == "replay" else hidden,
             *[visible if selected == section else hidden for section in SIDEBAR_SECTIONS],
             *[
                 "activity-button" + (" activity-button-selected" if selected == section else "")
                 for section in ACTIVITY_SECTIONS
             ],
+            *["true" if selected == section else "false" for section in ACTIVITY_SECTIONS],
+            "true" if selected == ACTIVITY_RETRACTED else "false",
         )
 
     @app.callback(
