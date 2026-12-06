@@ -204,6 +204,9 @@ class MembershipWriter:
             raise Rejected('Nasdaq can only request Hot promotion')
         if action == 'demote' and target == 'hot':
             raise Rejected('Demotion target is Uni or Focus')
+        catchup = command.get('admission_kind') == 'late-start-catch-up-v1'
+        if catchup and (source != 'nasdaq' or self.plan.get('late_start') is not True):
+            raise Rejected('Startup catch-up requires an explicit late-start Nasdaq promotion')
         state = plain(self.state)
         episode = None
         suppressed = None
@@ -226,6 +229,8 @@ class MembershipWriter:
         desired = LEVELS.index(target)
         if action == 'demote' and (current_level < 0 or desired > current_level):
             raise Rejected('Demote requires current membership at this level or higher')
+        if catchup and current_level == LEVELS.index('hot') and not suppressed:
+            suppressed = 'Already in Hot; startup catch-up needs no membership revision'
         if source == 'nasdaq' and suppressed:
             result = {'id':cid, 'command_sha256':digest, 'status':'IGNORED', 'message':suppressed,
                       'symbol':symbol, 'source':source, 'recorded_at':now.isoformat()}

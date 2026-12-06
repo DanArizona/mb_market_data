@@ -2,12 +2,13 @@
 
 Reuses the existing Nasdaq RSS downloader/parser. CURRENT and same-day HISTORY
 alternate, one request per minute total. Raw and normalized captures are retained.
-The first successful source start establishes a persisted admission cutoff: old
-startup episodes are visible evidence, not new automatic promotions.
+The persisted source-start cutoff still gates ordinary admissions. An explicit
+late-start plan also receives a one-time same-day historical catch-up, with a
+frozen per-symbol candidate roster and ordinary shared-writer safeguards.
 """
 from __future__ import annotations
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import os
@@ -21,6 +22,8 @@ from .nasdaq_halts import fetch_trade_halts, normalize_nasdaq_xml, VOLATILITY_RE
 from .daily_membership import timestamp, normalized, read, fingerprint
 
 UTC=timezone.utc
+CATCHUP_KIND='late-start-catch-up-v1'
+CATCHUP_FILE='startup_catchup.json'
 
 def halt_time(record):
     text=record.halt_date.strip()
@@ -57,10 +60,139 @@ def resumption_history(previous, row, observed):
     return history,complete
 
 
+def episode_id(symbol, halted):
+    return 'nasdaq-'+hashlib.sha256((symbol+'|'+halted.isoformat()).encode()).hexdigest()
+
+
+def catchup_enabled(plan):
+    return plan.get('late_start') is True
+
+
+def catchup_snapshot(plan, feed, *, eligible_since, capture_file):
+    """Freeze the latest eligible pre-start episode per symbol.
+
+    Historical capture receipt is not the original halt time. Do not filter out
+    a halt merely because trading has already resumed.
+    """
+    if feed.retrieval_mode != 'HISTORICAL':
+        raise ValueError('Startup catch-up requires historical Nasdaq evidence')
+    if feed.requested_halt_date != date.fromisoformat(plan['session_date']):
+        raise ValueError('Startup catch-up history requested for a different session')
+    observed=feed.retrieved_at_et.astimezone(UTC)
+    opening=timestamp(plan['opens_at'])
+    closing=timestamp(plan['closes_at'])
+    latest={}
+    for record in feed.records:
+        try:
+            halted=halt_time(record);symbol=normalized(record.symbol)
+        except (ValueError,TypeError):
+            continue
+        if (record.reason_code.strip().upper() not in VOLATILITY_REASON_CODES
+                or not opening<=halted<min(eligible_since,closing)
+                or halted>observed):
+            continue
+        if symbol not in latest or halted>latest[symbol]:
+            latest[symbol]=halted
+    # Most recent prior halt first, deterministic symbol tie-break. This only
+    # sets queue order; the shared writer still enforces every admission limit.
+    candidates=[{'symbol':symbol,'halted_at':halted.isoformat(),
+                 'id':episode_id(symbol,halted)}
+                for symbol,halted in sorted(latest.items(),
+                    key=lambda item:(-item[1].timestamp(),item[0]))]
+    return {'contract':CATCHUP_KIND,'session_date':plan['session_date'],
+            'opening_content_sha256':plan['opening_content_sha256'],
+            'eligible_since':eligible_since.isoformat(),
+            'snapshot_observed_at':observed.isoformat(),
+            'capture_file':str(capture_file),
+            'candidates':candidates,'submission_complete':False}
+
+
+def load_catchup(plan, root, eligible_since):
+    path=root/CATCHUP_FILE
+    if not path.is_file():return None
+    saved=read(path)
+    if (saved.get('contract')!=CATCHUP_KIND
+            or saved.get('session_date')!=plan['session_date']
+            or saved.get('opening_content_sha256')!=plan['opening_content_sha256']
+            or saved.get('eligible_since')!=eligible_since.isoformat()):
+        raise ValueError('Startup catch-up snapshot identity mismatch')
+    return saved
+
+
+def submit_catchup(plan, feed, *, owner_pid, eligible_since, root, capture_file):
+    """Resume a partially submitted frozen snapshot without repeating handled IDs."""
+    if not catchup_enabled(plan):return 0
+    observed=feed.retrieved_at_et.astimezone(UTC)
+    if not timestamp(plan['opens_at'])<=observed<timestamp(plan['closes_at']):
+        return 0
+    saved=load_catchup(plan,root,eligible_since)
+    if saved is None:
+        if feed.retrieval_mode!='HISTORICAL':return 0
+        saved=catchup_snapshot(plan,feed,eligible_since=eligible_since,
+                               capture_file=capture_file)
+        atomic_json(root/CATCHUP_FILE,saved)
+    if saved['submission_complete']:return 0
+    inbox=root.parent/'membership'/'inbox'
+    receipts=root.parent/'membership'/'receipts'
+    queued=0
+    for row in saved['candidates']:
+        cid=row['id']
+        # Writer creates its receipt before removing the inbox file. Check
+        # inbox first to avoid requeueing a just-completed request.
+        if (inbox/(cid+'.json')).exists() or (receipts/(cid+'.json')).exists():
+            continue
+        command={'id':cid,'source':'nasdaq','action':'promote','target':'hot',
+                 'symbol':row['symbol'],'halted_at':row['halted_at'],
+                 'submitted_at':observed.isoformat(),'owner_pid':owner_pid,
+                 'opening_content_sha256':plan['opening_content_sha256'],
+                 'capture_file':saved['capture_file'],
+                 'admission_kind':CATCHUP_KIND,
+                 'catchup_snapshot_observed_at':saved['snapshot_observed_at']}
+        atomic_json(inbox/(cid+'.json'),command);queued+=1
+    atomic_json(root/CATCHUP_FILE,dict(saved,submission_complete=True))
+    return queued
+
+
+def catchup_status(plan, root, eligible_since, *, at):
+    """Read receipt outcomes; submission is not evidence of membership."""
+    if not catchup_enabled(plan):return {'state':'NOT_APPLICABLE'}
+    try:
+        saved=load_catchup(plan,root,eligible_since)
+        if saved is None:return {'state':'WAITING_FOR_HISTORY'}
+        counts={}
+        results=[]
+        membership=root.parent/'membership'
+        for row in saved['candidates']:
+            cid=row['id'];receipt=membership/'receipts'/(cid+'.json')
+            if receipt.is_file():
+                value=read(receipt);status=value.get('status','UNKNOWN')
+                if status=='PUBLISHED_PENDING_EFFECTIVE' and at>=timestamp(value['effective_at']):
+                    status='EFFECTIVE_AS_PUBLISHED'
+                detail={k:value[k] for k in ('message','effective_at','revision','error_type') if k in value}
+            elif (membership/'inbox'/(cid+'.json')).is_file():
+                status='PENDING';detail={}
+            else:
+                # A receipt may have appeared between the two checks. Re-read
+                # on the next capture rather than assuming the request failed.
+                status='UNACCOUNTED' if saved['submission_complete'] else 'NOT_SUBMITTED'
+                detail={}
+            counts[status]=counts.get(status,0)+1
+            results.append({**row,'status':status,**detail})
+        return {'state':'SUBMITTED' if saved['submission_complete'] else 'SUBMITTING',
+                'candidate_count':len(saved['candidates']),
+                'snapshot_observed_at':saved['snapshot_observed_at'],
+                'counts':counts,'results':results}
+    except (OSError,ValueError,KeyError,TypeError) as error:
+        return {'state':'EVIDENCE_ERROR','error_type':type(error).__name__}
+
+
 def accept_capture(plan,feed,*,owner_pid,eligible_since,root):
     """Save feed evidence BEFORE submitting events. No synthetic live inputs."""
     validate_feed(feed)
     observed=feed.retrieved_at_et.astimezone(UTC)
+    if (catchup_enabled(plan) and feed.retrieval_mode=='HISTORICAL'
+            and feed.requested_halt_date!=date.fromisoformat(plan['session_date'])):
+        raise ValueError('Late-start history requested for a different session')
     stamp=observed.strftime('%H%M%S%f')+'-'+uuid4().hex[:4]
     captures=root/'captures';captures.mkdir(exist_ok=True,parents=True)
     raw=captures/(stamp+'.xml');raw.write_bytes(feed.raw_xml)
@@ -92,16 +224,20 @@ def accept_capture(plan,feed,*,owner_pid,eligible_since,root):
             ignored+=1;continue
         # Identity excludes mutable reason/resumption fields. The same halt can
         # update its release time without creating another promotion command.
-        eid=hashlib.sha256((symbol+'|'+halted.isoformat()).encode()).hexdigest()
-        cid='nasdaq-'+eid
-        if (receipts/(cid+'.json')).is_file() or (inbox/(cid+'.json')).is_file():continue
+        cid=episode_id(symbol,halted)
+        if (inbox/(cid+'.json')).exists() or (receipts/(cid+'.json')).exists():continue
         command={'id':cid,'source':'nasdaq','action':'promote','target':'hot','symbol':symbol,
                  'halted_at':halted.isoformat(),'submitted_at':observed.isoformat(),
                  'owner_pid':owner_pid,'opening_content_sha256':plan['opening_content_sha256'],
                  'capture_file':str(captures/(stamp+'.json'))}
         atomic_json(inbox/(cid+'.json'),command);queued+=1
-    payload.update(queued=queued,invalid_rows=bad,startup_or_other_session_ignored=ignored)
+    # Retain the full episode and receipt history before catch-up publication.
     atomic_json(events_path,events)
+    catchup_queued=submit_catchup(plan,feed,owner_pid=owner_pid,
+        eligible_since=eligible_since,root=root,capture_file=captures/(stamp+'.json'))
+    payload.update(queued=queued+catchup_queued,ordinary_queued=queued,
+        catchup_queued=catchup_queued,invalid_rows=bad,startup_or_other_session_ignored=ignored,
+        startup_catchup=catchup_status(plan,root,eligible_since,at=observed))
     atomic_json(root/'latest.json',payload)
     return payload
 
@@ -118,7 +254,10 @@ def run(plan,*,owner_pid,stop,clock=lambda:datetime.now(UTC),sleep=time.sleep,fe
         else:
             since=clock().astimezone(UTC)
             atomic_json(binding_path,{'eligible_since':since.isoformat(),'opening_content_sha256':plan['opening_content_sha256']})
-        index=0;next_poll=0;last_success=None;errors=0
+        # First request is the dated history for a late start. Subsequent
+        # requests keep the same one-per-minute alternating cadence.
+        index=1 if catchup_enabled(plan) and not (root/CATCHUP_FILE).is_file() else 0
+        next_poll=0;last_success=None;errors=0
         while not stop() and clock()<timestamp(plan['closes_at']):
             if time.monotonic()<next_poll:
                 sleep(min(.25,max(0,next_poll-time.monotonic())));continue
@@ -137,7 +276,9 @@ def run(plan,*,owner_pid,stop,clock=lambda:datetime.now(UTC),sleep=time.sleep,fe
                 value={}
             atomic_json(root/'status.json',{'state':state,'at':clock().isoformat(),'pid':os.getpid(),
                 'owner_pid':owner_pid,'last_success_at':last_success,'errors':errors,'error_type':error,
-                'mode':mode,'request_interval_seconds':interval,'queued':value.get('queued',0)})
+                'mode':mode,'request_interval_seconds':interval,'queued':value.get('queued',0),
+                'startup_catchup':catchup_status(plan,root,since,at=clock().astimezone(UTC))})
         atomic_json(root/'status.json',{'state':'STOPPED','at':clock().isoformat(),'pid':os.getpid(),
-                    'owner_pid':owner_pid,'last_success_at':last_success,'errors':errors})
+                    'owner_pid':owner_pid,'last_success_at':last_success,'errors':errors,
+                    'startup_catchup':catchup_status(plan,root,since,at=clock().astimezone(UTC))})
     return 0

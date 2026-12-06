@@ -344,6 +344,11 @@ def readable_status(value):
     for role,item in value.get('services',{}).items():
         record=item.get('status',{})
         lines.append(role.upper()+': '+str(record.get('state','STARTING'))+' | PID '+str(item.get('pid'))+' | exit '+str(item.get('exit_code')))
+        if role=='nasdaq' and record.get('startup_catchup',{}).get('state') not in (None,'NOT_APPLICABLE'):
+            catchup=record['startup_catchup']
+            lines.append('  Startup catch-up: '+str(catchup.get('state'))+
+                ' | Candidates '+str(catchup.get('candidate_count','?'))+
+                ' | '+json.dumps(catchup.get('counts',{}),sort_keys=True))
         if role==ADMISSION_HISTORY and record:
             lines.append('  History reservations: '+str(record.get('request_reservations','?'))+'/'+str(record.get('max_requests','?'))+
                 ' | Ready '+str(record.get('ready_symbols','?'))+' | Pending '+str(len(record.get('pending_symbols',[]))))
