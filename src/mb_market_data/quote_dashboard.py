@@ -18,6 +18,7 @@ from mb_market_data.membership_browser import (
     selected_symbol_details,
 )
 from mb_market_data.observation_overlay import ObservationOverlayData
+from mb_market_data.overlay_information import NOT_RECORDED, Sections, copy_information
 from mb_market_data.indicator_view import volume_indicator_children
 from mb_market_data.quote_volume_indicators import DEFAULT_ROLLING_SECONDS, ROLLING_SECONDS_OPTIONS
 from mb_market_data.overlay_indicators import build_volume_indicator_snapshot
@@ -1009,6 +1010,7 @@ def create_quote_dashboard(
     synthetic_operator_demo: bool = False,
     indicator_session_bounds: tuple[datetime, datetime] | None = None,
     indicator_baseline_lookup: Callable[[str, date], PreparedBaseline | None] | None = None,
+    information_reader: Callable[[], Sections] | None = None,
 ) -> Any:
     """Create a local interactive dashboard for one replay controller."""
 
@@ -1088,6 +1090,40 @@ def create_quote_dashboard(
   </body>
 </html>"""
 
+    def information_sections() -> Sections:
+        current = controller.snapshot()
+        session = [
+            ("Current date (ET)", datetime.now(ET).date().isoformat()),
+            ("Loaded session date", str(view.session_date) if view.session_date else NOT_RECORDED),
+            ("Mode", "Real Time" if live_mode else "Historical / replay"),
+            ("Status", ("Operator controls enabled" if operator_enabled else "Committed read-only")
+             if live_mode else current.status.value),
+            ("Evidence timing", "Membership at effective time · quotes at acquisition completion · candles at interval completion"),
+        ]
+        extra = information_reader() if information_reader is not None else [
+            ("Overlay", [("Launch provenance", NOT_RECORDED)]),
+            ("Polling", [("Saved provenance", NOT_RECORDED)]),
+        ]
+        return [("Session", session), *extra]
+
+    def information_children(sections: Sections) -> list[Any]:
+        return [
+            html.Section([
+                html.H3(heading),
+                html.Dl([
+                    component
+                    for label, value in rows
+                    for component in (
+                        html.Dt(label),
+                        html.Dd(value),
+                    )
+                ], className="sidebar-information-list"),
+            ], className="information-group")
+            for heading, rows in sections
+        ]
+
+    initial_information = information_sections()
+
     app.layout = html.Main(
         [
             dcc.Interval(
@@ -1132,6 +1168,7 @@ def create_quote_dashboard(
             dcc.Store(id="observation-overlay-reference-mode", data=False),
             dcc.Store(id="observation-overlay-viewport"),
             dcc.Store(id="observation-overlay-shift-hover", data=False),
+            dcc.Interval(id="information-refresh-tick", interval=30_000),
             dcc.Store(
                 id="activity-section",
                 data="graph" if replay.observation_overlay is not None else "information",
@@ -1243,23 +1280,26 @@ def create_quote_dashboard(
                 className="activity-rail",
                 **{"aria-label": "Overlay activity bar"},
             ),
+            html.Div([
             html.Aside(
                 [
                     html.Section(
                         [
-                            html.H2("Information"),
-                            html.P("Read-only, one-session journal replay."),
-                            html.Dl(
-                                [
-                                    html.Dt("Session"),
-                                    html.Dd(str(view.session_date) if view.session_date else "Unavailable"),
-                                    html.Dt("Chart symbol"),
-                                    html.Dd(replay.observation_overlay.symbol if replay.observation_overlay is not None else "None loaded", id="chart-symbol-current"),
-                                    html.Dt("Evidence timing"),
-                                    html.Dd("Membership at effective time · quotes at acquisition completion · candles at interval completion"),
-                                ],
-                                className="sidebar-information-list",
-                            ),
+                            html.Div([
+                                html.H2("Information"),
+                                html.Div([
+                                    html.Span("Copy information"),
+                                    dcc.Clipboard(id="information-copy", content=copy_information([
+                                        ("Session", [("Chart symbol", replay.observation_overlay.symbol if replay.observation_overlay is not None else "None loaded"), *initial_information[0][1]]),
+                                        *initial_information[1:],
+                                    ])),
+                                ], className="information-copy-control"),
+                            ], className="information-heading"),
+                            html.Dl([
+                                html.Dt("Chart symbol"),
+                                html.Dd(replay.observation_overlay.symbol if replay.observation_overlay is not None else "None loaded", id="chart-symbol-current"),
+                            ], className="sidebar-information-list"),
+                            html.Div(information_children(initial_information), id="information-content"),
                         ],
                         id="sidebar-information",
                         className="side-section",
@@ -1425,6 +1465,7 @@ def create_quote_dashboard(
                 style={"display": "none"},
                 **{"aria-label": "Replay controls"},
             ),
+            ], id="activity-panel-slot", className="activity-panel-slot", **{"aria-hidden": "false"}),
             html.Div(
                 [
                     html.Section(
@@ -2279,6 +2320,7 @@ def create_quote_dashboard(
         *[Output(f"activity-{section}", "className") for section in ACTIVITY_SECTIONS],
         *[Output(f"activity-{section}", "aria-expanded") for section in ACTIVITY_SECTIONS],
         Output("dashboard-page", "data-panels-retracted"),
+        Output("activity-panel-slot", "aria-hidden"),
         Input("activity-section", "data"),
     )
     def display_activity(selected: str | None) -> tuple[Any, ...]:
@@ -2286,17 +2328,36 @@ def create_quote_dashboard(
             selected = "information"
         visible = {"display": "block"}
         hidden = {"display": "none"}
+        retracted = selected == ACTIVITY_RETRACTED
+        # Keep the last activity mounted and visible inside the clipping slot
+        # during contraction. The slot itself becomes inert immediately.
         return (
-            visible if selected in SIDEBAR_SECTIONS else hidden,
-            {"display": "grid"} if selected == "replay" else hidden,
-            *[visible if selected == section else hidden for section in SIDEBAR_SECTIONS],
+            no_update if retracted else (visible if selected in SIDEBAR_SECTIONS else hidden),
+            no_update if retracted else ({"display": "grid"} if selected == "replay" else hidden),
+            *[no_update if retracted else (visible if selected == section else hidden) for section in SIDEBAR_SECTIONS],
             *[
                 "activity-button" + (" activity-button-selected" if selected == section else "")
                 for section in ACTIVITY_SECTIONS
             ],
             *["true" if selected == section else "false" for section in ACTIVITY_SECTIONS],
-            "true" if selected == ACTIVITY_RETRACTED else "false",
+            "true" if retracted else "false",
+            "true" if retracted else "false",
         )
+
+    @app.callback(
+        Output("information-content", "children"),
+        Output("information-copy", "content"),
+        Input("information-refresh-tick", "n_intervals"),
+        Input("activity-section", "data"),
+        Input("chart-symbol-current", "children"),
+        prevent_initial_call=True,
+    )
+    def refresh_information(_ticks: int, selected: str, symbol: str) -> tuple[Any, Any]:
+        if selected != "information":
+            return no_update, no_update
+        sections = information_sections()
+        copy_sections = [(sections[0][0], [("Chart symbol", symbol or "None loaded"), *sections[0][1]]), *sections[1:]]
+        return information_children(sections), copy_information(copy_sections)
 
     @app.callback(
         Output("theme-preference", "data"),

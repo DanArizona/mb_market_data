@@ -28,6 +28,7 @@ from mb_market_data.observation_overlay import (
     load_observation_overlay_cache,
 )
 from mb_market_data.quote_dashboard import create_quote_dashboard
+from mb_market_data.overlay_information import overlay_rows, polling_sections
 from mb_market_data.indicator_session import (
     load_indicator_history_reader, load_indicator_session_bounds,
 )
@@ -378,8 +379,16 @@ def main(argv: list[str] | None = None) -> int:
                 return newly_committed + int(changed), detail + label
             live_refresh = refresh_with_live_evidence
         replay = controller.snapshot()
+        viewer_rows = overlay_rows(
+            PROJECT_ROOT,
+            [sys.executable, str(Path(__file__).resolve()), *argv] if argv is not None else None,
+        )
         app = create_quote_dashboard(
             controller,
+            information_reader=lambda: [
+                ("Overlay", viewer_rows),
+                *polling_sections(args.database, reader.session_date),
+            ],
             indicator_session_bounds=load_indicator_session_bounds(
                 args.database, reader.session_date,
             ),

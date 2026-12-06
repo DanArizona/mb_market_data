@@ -954,17 +954,26 @@ class TestQuoteDashboard(unittest.TestCase):
                 updates = rendered.get_json()["response"]
                 self.assertEqual(updates["dashboard-page"]["data-panels-retracted"],
                                  "true" if expected == "retracted" else "false")
-                self.assertEqual(updates["overlay-sidebar"]["style"]["display"],
-                                 "none" if expected in ("retracted", "replay") else "block")
-                self.assertEqual(updates["replay-controls-panel"]["style"]["display"],
-                                 "grid" if expected == "replay" else "none")
+                self.assertEqual(updates["activity-panel-slot"]["aria-hidden"],
+                                 "true" if expected == "retracted" else "false")
+                if expected == "retracted":
+                    self.assertNotIn("overlay-sidebar", updates)
+                    self.assertNotIn("replay-controls-panel", updates)
+                else:
+                    self.assertEqual(updates["overlay-sidebar"]["style"]["display"],
+                                     "none" if expected == "replay" else "block")
+                    self.assertEqual(updates["replay-controls-panel"]["style"]["display"],
+                                     "grid" if expected == "replay" else "none")
                 for section in sections:
                     button = updates[f"activity-{section}"]
                     self.assertEqual(button["aria-expanded"], "true" if section == expected else "false")
                     self.assertEqual("activity-button-selected" in button["className"], section == expected)
                     if section != "replay":
-                        self.assertEqual(updates[f"sidebar-{section}"]["style"]["display"],
-                                         "block" if section == expected else "none")
+                        if expected == "retracted":
+                            self.assertNotIn(f"sidebar-{section}", updates)
+                        else:
+                            self.assertEqual(updates[f"sidebar-{section}"]["style"]["display"],
+                                             "block" if section == expected else "none")
                 # Only styles, button state and the layout attribute change.
                 self.assertNotIn("membership-selected-symbol", updates)
                 self.assertNotIn("observation-overlay-symbol", updates)
@@ -976,7 +985,48 @@ class TestQuoteDashboard(unittest.TestCase):
         stylesheet = client.get("/assets/quote_dashboard.css")
         self.addCleanup(stylesheet.close)
         self.assertIn(b'.dashboard-shell[data-panels-retracted="true"]', stylesheet.data)
-        self.assertIn(b'grid-template-columns: 3.6rem minmax(0, 1fr);', stylesheet.data)
+        self.assertIn(b'width 200ms ease-in-out', stylesheet.data)
+        self.assertIn(b'width: 0 !important;', stylesheet.data)
+        self.assertIn(b'prefers-reduced-motion', stylesheet.data)
+        asset = client.get("/assets/overlay_activity_panel.js")
+        self.addCleanup(asset.close)
+        self.assertEqual(asset.status_code, 200)
+        self.assertIn(b"slot.inert = closed", asset.data)
+        self.assertIn(b"transitionend", asset.data)
+
+    def test_information_panel_shows_and_copies_distinct_saved_provenance(self) -> None:
+        controller = overlay_controller()
+        app = create_quote_dashboard(
+            controller, information_reader=lambda: [
+                ("Overlay", [("Git commit", "viewer-commit")]),
+                ("Polling run: UNI", [("Git commit (recorded)", "collector-commit")]),
+            ],
+        )
+        client = app.server.test_client()
+        layout = client.get("/_dash-layout")
+        self.addCleanup(layout.close)
+        self.assertEqual(layout.status_code, 200)
+        for value in (b"information-content", b"information-copy", b"viewer-commit", b"collector-commit", b"Current date (ET)", b"Loaded session date"):
+            self.assertIn(value, layout.data)
+        key, callback = next((key, value) for key, value in app.callback_map.items()
+                             if any(item["id"] == "information-refresh-tick" for item in value["inputs"]))
+        response = client.post("/_dash-update-component", json={
+            "output": key,
+            "outputs": [{"id": item.component_id, "property": item.component_property} for item in callback["output"]],
+            "inputs": [
+                {"id": "information-refresh-tick", "property": "n_intervals", "value": 1},
+                {"id": "activity-section", "property": "data", "value": "information"},
+                {"id": "chart-symbol-current", "property": "children", "value": "MSFT"},
+            ],
+            "state": [],
+            "changedPropIds": ["information-refresh-tick.n_intervals"],
+        })
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code, 200)
+        copied = response.get_json()["response"]["information-copy"]["content"]
+        self.assertIn("Chart symbol: MSFT", copied)
+        self.assertIn("Git commit: viewer-commit", copied)
+        self.assertIn("Git commit (recorded): collector-commit", copied)
 
     def test_live_activity_cannot_open_disabled_time_controls(self) -> None:
         controller = overlay_controller()

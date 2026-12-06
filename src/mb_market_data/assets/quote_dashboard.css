@@ -1631,15 +1631,122 @@ h1 {
   filter: brightness(0);
 }
 
-/* A retracted activity has no settings column.  Change the shell's tracks,
-   not the mounted controls; the theme class remains independently owned. */
-.dashboard-shell[data-panels-retracted="true"] {
-  grid-template-columns: 3.6rem minmax(0, 1fr);
-  grid-template-rows: auto minmax(70vh, 1fr);
-}
-
-.dashboard-shell[data-panels-retracted="true"] > .main-workspace {
+/* Keep the three desktop tracks stable. Only the clipping slot changes width;
+   switching activities changes display inside the slot, not its dimensions. */
+.activity-panel-slot {
+  --activity-panel-width: clamp(260px, 24vw, 380px);
   grid-column: 2;
   grid-row: 2;
-  margin: 0 0 0 0.35rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-self: start;
+  width: var(--activity-panel-width);
+  min-width: 0;
+  max-width: min(600px, 50vw);
+  min-height: 70vh;
+  max-height: calc(100vh - 5.5rem);
+  overflow: hidden;
+  resize: horizontal;
+  transition: width 200ms ease-in-out, visibility 0s linear;
+}
+
+.activity-panel-slot > .overlay-sidebar,
+.dashboard-shell .activity-panel-slot > .replay-controls {
+  grid-column: 1;
+  grid-row: 1;
+  width: var(--activity-panel-width);
+  max-width: min(600px, 50vw);
+  resize: none;
+}
+
+.dashboard-shell[data-panels-retracted="true"] > .activity-panel-slot {
+  width: 0 !important;
+  visibility: hidden;
+  pointer-events: none;
+  resize: none;
+  transition: width 200ms ease-in-out, visibility 0s linear 200ms;
+}
+
+.activity-panel-slot[data-manual-resize="true"] {
+  transition: none;
+}
+
+.information-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.information-copy-control {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.information-group {
+  border-top: 1px solid var(--line);
+  margin-top: 1rem;
+  padding-top: 0.7rem;
+}
+
+.information-group h3 {
+  color: var(--ink);
+  font-size: 0.94rem;
+  margin: 0 0 0.4rem;
+}
+
+.sidebar-information-list dd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Preserve the existing compact responsive layout on narrow displays. */
+@media (max-width: 900px) {
+  .activity-panel-slot {
+    width: 100% !important;
+    max-width: none;
+    min-height: 15rem;
+    max-height: 35vh;
+    resize: none;
+    transition: none;
+  }
+
+  .activity-panel-slot > .overlay-sidebar,
+  .dashboard-shell .activity-panel-slot > .replay-controls {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .dashboard-shell[data-panels-retracted="true"] {
+    grid-template-columns: 3.6rem minmax(0, 1fr);
+    grid-template-rows: auto minmax(70vh, 1fr);
+  }
+
+  .dashboard-shell[data-panels-retracted="true"] > .activity-panel-slot {
+    display: none;
+  }
+
+  .dashboard-shell[data-panels-retracted="true"] > .main-workspace {
+    grid-column: 2;
+    grid-row: 2;
+    margin: 0 0 0 0.35rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-panel-slot,
+  .dashboard-shell[data-panels-retracted="true"] > .activity-panel-slot {
+    transition: none;
+  }
+}
+
+@media print {
+  .activity-panel-slot {
+    display: none !important;
+  }
 }
