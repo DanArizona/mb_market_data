@@ -188,11 +188,15 @@ def _hover_variants(
 class OverlayHaltSegment(NamedTuple):
     start_et: datetime
     end_et: datetime
-    price: float
+    price: float | None
     reason_code: str
     first_observed_at_et: datetime | None = None
     reported_resumption_et: datetime | None = None
     resumption_observed_at_et: datetime | None = None
+    price_source: str = "first in-halt observation"
+    source_time_et: datetime | None = None
+    interval_source: str = "saved Nasdaq evidence"
+    source_age_seconds: float | None = None
 
 
 class OverlayDailyHaltMarker(NamedTuple):
@@ -220,8 +224,10 @@ def resolve_halt_segments(
     *,
     off_hours: bool,
 ) -> tuple[OverlayHaltSegment, ...]:
-    """Resolve replay-visible halt spans at the first in-halt quote price."""
+    """Resolve causal halt spans, or the separately labeled final reconstruction."""
 
+    if overlay.historical_halt_intervals is not None:
+        return _resolve_completed_halt_segments(overlay,off_hours=off_hours)
     replay_time_et = overlay.replay_time_utc.astimezone(ET)
     segments: list[OverlayHaltSegment] = []
     for supplied in overlay.halt_intervals:
@@ -260,6 +266,63 @@ def resolve_halt_segments(
             )
         )
     return tuple(segments)
+
+
+def _resolve_completed_halt_segments(overlay, *, off_hours):
+    """Only completed-session archival intervals may use historical anchors."""
+    daily = {h.start_et:h for h in overlay.halt_intervals}
+    anchors = {a.halt_start_et:a for a in overlay.historical_halt_anchors}
+    close = min(overlay.replay_time_utc.astimezone(ET),
+                overlay.historical_close_et or overlay.replay_time_utc.astimezone(ET))
+    result = []
+    for interval in overlay.historical_halt_intervals:
+        end = min(interval.end_et or close,close)
+        if end<=interval.start_et or (not off_hours and not _regular_hours(interval.start_et)):
+            continue
+        # Require a positive, real-time recorded last trade at or before the
+        # halt start, and never borrow a quote acquired at/after resumption.
+        observed_points = []
+        for point in overlay.quote_points:
+            when = point.available_at_utc.astimezone(ET)
+            if not interval.start_et<=when<end or point.status!="quote":
+                continue
+            price = _quote_price(point)
+            trade = point.values.get("quote_trade_time_ms")
+            if (price is None or price<=0 or point.values.get("realtime")!=1
+                    or isinstance(trade,bool) or not isinstance(trade,(int,float))
+                    or not math.isfinite(trade) or trade<=0):
+                continue
+            try:
+                traded = datetime.fromtimestamp(trade/1000,tz=ET)
+            except (ValueError,OverflowError,OSError):
+                continue
+            if traded.date()==overlay.session_date and traded<=interval.start_et:
+                observed_points.append((point,price,traded))
+        anchor = anchors.get(interval.start_et)
+        price, source, source_time, age = None, "price unavailable", None, None
+        if observed_points and len({item[1] for item in observed_points})==1:
+            point,price,source_time = observed_points[0]
+            source = "recorded in-halt last-trade quote"
+            age = (interval.start_et-source_time).total_seconds()
+        elif not observed_points and anchor is not None:
+            price,source_time = anchor.price,anchor.candle_start_et
+            source = "Retrospective one-minute close: "+anchor.kind
+            age = max(0,(interval.start_et-source_time).total_seconds()-60)
+        elif observed_points:
+            source = "conflicting recorded last-trade prices; price unavailable"
+        receipt = daily.get(interval.start_et)
+        first = receipt.first_observed_at_utc if receipt is not None else None
+        end_receipt = (receipt.end_observed_at_utc if receipt is not None
+                       and receipt.end_et==interval.end_et else None)
+        result.append(OverlayHaltSegment(
+            interval.start_et,end,price,interval.reason_code,
+            first.astimezone(ET) if first is not None else None,
+            interval.end_et,end_receipt.astimezone(ET) if end_receipt is not None else None,
+            source,source_time,
+            "Nasdaq retrospective archive" if interval.first_observed_at_utc is None
+            else "saved daily Nasdaq evidence",age,
+        ))
+    return tuple(result)
 
 
 def resolve_daily_halt_markers(
@@ -1050,6 +1113,12 @@ def build_observation_overlay_figure(
             col=1,
         )
         figure.data[-1].xaxis = "x3"
+        candle_source = (
+            "Retrospective Schwab one-minute aggregation; interval-end replay convention; "
+            + "acquired " + overlay.cache.acquired_at_utc.astimezone(ET).strftime("%Y-%m-%d %H:%M:%S ET")
+            if overlay.historical_evidence_note is not None and overlay.cache is not None
+            else "Schwab 5-minute price history; available at interval end"
+        )
         candle_standard = (
             "<b>5-minute OHLCV</b><br>%{customdata[5]} ET<br>"
             "Open %{open}<br>High %{high}<br>Low %{low}<br>Close %{close}"
@@ -1060,7 +1129,7 @@ def build_observation_overlay_figure(
             category="feature",
             standard=candle_standard,
             detailed=candle_standard.replace(
-                "<extra>", "<br>Schwab 5-minute price history; available at interval end<extra>"
+                "<extra>", "<br>"+candle_source+"<extra>"
             ),
             detailed_hover=detailed_hover,
             shift_hover=shift_hover,
@@ -1085,7 +1154,7 @@ def build_observation_overlay_figure(
             .replace("%{close}", "%{customdata[4]}")
         )
         bar_detailed = bar_standard.replace(
-            "<extra>", "<br>Schwab 5-minute price history; available at interval end<extra>"
+            "<extra>", "<br>"+candle_source+"<extra>"
         )
         _hover_variants(
             figure.data[-1],
@@ -1190,6 +1259,8 @@ def build_observation_overlay_figure(
     halt_x: list[Any] = []
     halt_y: list[Any] = []
     halt_customdata: list[Any] = []
+    unpriced_x: list[Any] = []
+    unpriced_customdata: list[Any] = []
     for segment in halt_segments:
         resumption = (
             segment.reported_resumption_et.strftime("%H:%M:%S.%f")[:-3] + " ET"
@@ -1210,7 +1281,17 @@ def build_observation_overlay_figure(
             resumption,
             first_observed,
             resumption_observed,
+            segment.price_source,
+            (segment.source_time_et.strftime("%H:%M:%S.%f")[:-3]+" ET"
+             if segment.source_time_et is not None else "not recorded"),
+            segment.interval_source,
+            (f"{segment.source_age_seconds:.1f} s"
+             if segment.source_age_seconds is not None else "not recorded"),
         ]
+        if segment.price is None:
+            unpriced_x.extend((segment.start_et,segment.end_et,None))
+            unpriced_customdata.extend((details,details,None))
+            continue
         # One trace is one persistent legend choice, including episodes added
         # by a later live refresh. Gaps keep separate halts disconnected.
         halt_x.extend((segment.start_et, segment.end_et, None))
@@ -1228,7 +1309,7 @@ def build_observation_overlay_figure(
             ).hexdigest()[:20],
             name="Nasdaq halts",
             legendgroup="nasdaq-halts",
-            showlegend=bool(halt_segments),
+            showlegend=bool(halt_x),
             connectgaps=False,
             line={"color": HALT_COLOR, "width": HALT_LINE_WIDTH},
             customdata=halt_customdata or [None],
@@ -1245,7 +1326,7 @@ def build_observation_overlay_figure(
             "Halt start %{customdata[1]} ET<br>"
             "Reported trade resumption: %{customdata[3]}<br>"
             "First observed: %{customdata[4]}<br>"
-            "Marker price %{y}<extra></extra>"
+            "Marker price %{y}<br>Price source: %{customdata[6]}<extra></extra>"
         ),
         detailed=(
             "<b>Nasdaq reported halt</b><br>"
@@ -1255,11 +1336,33 @@ def build_observation_overlay_figure(
             "First observed: %{customdata[4]}<br>"
             "Resumption report received: %{customdata[5]}<br>"
             "Reason code %{customdata[0]}<br>"
-            "Marker price %{y} (first in-halt observation)<extra></extra>"
+            "Marker price %{y}<br>Price source: %{customdata[6]}<br>"
+            "Source time: %{customdata[7]}<br>Interval source: %{customdata[8]}<br>"
+            "Source age at halt (candle completion or trade time): %{customdata[9]}<extra></extra>"
         ),
         detailed_hover=detailed_hover,
         shift_hover=shift_hover,
     )
+
+    if unpriced_x:
+        # An independent normalized axis keeps a missing price from implying a
+        # price level or distorting price/percent axes and navigator scaling.
+        figure.update_layout(yaxis4={"overlaying":"y","anchor":"x3",
+            "range":[0,1],"visible":False,"fixedrange":True,"showgrid":False})
+        figure.add_trace(go.Scatter(
+            x=unpriced_x,y=[0.97 if x is not None else None for x in unpriced_x],
+            xaxis="x3",yaxis="y4",mode="lines",name="Nasdaq halts (price unavailable)",
+            uid="nasdaq-unpriced-"+hashlib.sha256(
+                f"{overlay.session_date}|{overlay.symbol}".encode("utf-8")).hexdigest()[:20],
+            legendgroup="nasdaq-halts",showlegend=not bool(halt_x),connectgaps=False,
+            line={"color":HALT_COLOR,"width":HALT_LINE_WIDTH,"dash":"dot"},
+            customdata=unpriced_customdata,
+        ))
+        unpriced_hover = ("<b>Nasdaq halt — price unavailable</b><br>"
+            "Halt start %{customdata[1]} ET<br>Reported trade resumption %{customdata[3]}<br>"
+            "%{customdata[6]}<br>Interval source: %{customdata[8]}<extra></extra>")
+        _hover_variants(figure.data[-1],category="feature",standard=unpriced_hover,
+            detailed=unpriced_hover,detailed_hover=detailed_hover,shift_hover=shift_hover)
 
     daily_markers = resolve_daily_halt_markers(overlay, off_hours=off_hours)
     if daily_markers:

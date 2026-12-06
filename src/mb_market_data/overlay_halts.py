@@ -116,7 +116,15 @@ def load_overlay_halt_intervals(
 ) -> tuple[OverlayHaltInterval, ...]:
     """Load confirmed intervals from the probe's normalized.json."""
 
-    records = json.loads(path.read_text(encoding="utf-8"))
+    return parse_overlay_halt_intervals(
+        json.loads(path.read_text(encoding="utf-8")), symbol=symbol, session_date=session_date,
+    )
+
+
+def parse_overlay_halt_intervals(
+    records: object, *, symbol: str, session_date: date
+) -> tuple[OverlayHaltInterval, ...]:
+    """Parse an already-read, source-verified historical record list."""
     if not isinstance(records, list):
         raise ValueError("Nasdaq halt evidence must be a JSON record list")
     intervals: list[OverlayHaltInterval] = []

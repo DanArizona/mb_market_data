@@ -710,6 +710,11 @@ def _membership_panel(
 def _overlay_description(
     overlay: ObservationOverlayData, *, live_mode: bool = False
 ) -> str:
+    if overlay.historical_evidence_note is not None:
+        phase = (" Completed-session retrospective halt reconstruction."
+                 if overlay.historical_halt_intervals is not None
+                 else " Before close: causal Nasdaq receipt history only.")
+        return "Historical evidence completion: "+overlay.historical_evidence_note+phase
     if live_mode and overlay.cache is None:
         return "Read-only committed quote and Membership evidence; no matching five-minute OHLCV cache."
     if overlay.candles:

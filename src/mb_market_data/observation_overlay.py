@@ -281,6 +281,16 @@ class OverlayQuotePoint:
 
 
 @dataclass(frozen=True, slots=True)
+class OverlayHistoricalHaltAnchor:
+    """Retrospective candidate, never a recorded quote or report receipt."""
+
+    halt_start_et: datetime
+    candle_start_et: datetime
+    price: float
+    kind: str
+
+
+@dataclass(frozen=True, slots=True)
 class ObservationOverlayData:
     """Complete replay-causal input for one symbol and one replay instant."""
 
@@ -292,6 +302,11 @@ class ObservationOverlayData:
     membership_transitions: tuple[OverlayMembershipTransition, ...]
     quote_points: tuple[OverlayQuotePoint, ...]
     halt_intervals: tuple[OverlayHaltInterval, ...] = ()
+    # Completed-session annotations are separate from causal receipt intervals.
+    historical_halt_intervals: tuple[OverlayHaltInterval, ...] | None = None
+    historical_halt_anchors: tuple[OverlayHistoricalHaltAnchor, ...] = ()
+    historical_close_et: datetime | None = None
+    historical_evidence_note: str | None = None
 
     @property
     def current_band(self) -> MembershipBand:
@@ -325,6 +340,10 @@ class ObservationOverlayProjector:
         session_date: date,
         halt_intervals: tuple[OverlayHaltInterval, ...] = (),
         poll_seconds_by_run: Mapping[str, tuple[int, ...]] | None = None,
+        historical_halt_intervals: tuple[OverlayHaltInterval, ...] | None = None,
+        historical_halt_anchors: tuple[OverlayHistoricalHaltAnchor, ...] = (),
+        historical_close_et: datetime | None = None,
+        historical_evidence_note: str | None = None,
     ) -> None:
         normalized_symbol = _symbol(symbol)
         if cache is not None:
@@ -336,6 +355,20 @@ class ObservationOverlayProjector:
         self.symbol = normalized_symbol
         self.session_date = session_date
         self.halt_intervals = self._validated_halt_intervals(halt_intervals)
+        self.historical_halt_intervals = (
+            self._validated_halt_intervals(historical_halt_intervals)
+            if historical_halt_intervals is not None else None
+        )
+        if self.historical_halt_intervals is not None and historical_close_et is None:
+            raise ValueError("Retrospective halts require the completed-session boundary")
+        self.historical_close_et = (
+            _aware(historical_close_et, "historical_close_et").astimezone(ET)
+            if historical_close_et is not None else None
+        )
+        if self.historical_close_et is not None and self.historical_close_et.date() != session_date:
+            raise ValueError("Historical close belongs to another session")
+        self.historical_halt_anchors = tuple(historical_halt_anchors)
+        self.historical_evidence_note = historical_evidence_note
         self.poll_seconds_by_run = MappingProxyType(dict(poll_seconds_by_run or {}))
         self._transitions: list[OverlayMembershipTransition] = []
         self._quote_points: list[OverlayQuotePoint] = []
@@ -552,10 +585,15 @@ class ObservationOverlayProjector:
         cutoff = _utc(replay_time_utc, "replay_time_utc")
         if cutoff.astimezone(ET).date() != self.session_date:
             raise ValueError("replay_time_utc must fall on session_date in ET")
+        completed = self.historical_close_et is not None and cutoff >= self.historical_close_et
         return ObservationOverlayData(
             session_date=self.session_date,
             symbol=self.symbol,
             replay_time_utc=cutoff,
+            historical_halt_intervals=self.historical_halt_intervals if completed else None,
+            historical_halt_anchors=self.historical_halt_anchors if completed else (),
+            historical_close_et=self.historical_close_et if completed else None,
+            historical_evidence_note=self.historical_evidence_note,
             cache=self.cache,
             candles=self.cache.visible_candles(cutoff) if self.cache else (),
             membership_transitions=tuple(

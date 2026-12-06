@@ -122,6 +122,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "candle cache; adding a validated OHLCV cache later enables candles"
         ),
     )
+    parser.add_argument("--historical-evidence-root",type=Path,
+        help="Read-only dated one-minute experiment bundles and shared Nasdaq archive; completed historical journals only")
     halts = parser.add_mutually_exclusive_group()
     halts.add_argument(
         "--nasdaq-halts-json",
@@ -157,6 +159,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("Manual actions require an explicit Real Time controller attachment")
     if args.enable_manual_membership_actions and args.host != "127.0.0.1":
         parser.error("Manual actions require exact loopback host 127.0.0.1")
+    if args.historical_evidence_root is not None:
+        if not args.overlay_symbol:
+            parser.error("Historical evidence completion requires --overlay-symbol")
+        if (args.real_time_data_root is not None or args.real_time_ohlcv_root is not None
+                or args.observation_overlay_cache is not None
+                or args.nasdaq_halts_json is not None or args.nasdaq_daily_events_json is not None):
+            parser.error("Historical evidence completion is separate from Real Time and explicit legacy evidence inputs")
     if args.nasdaq_halts_json and not args.observation_overlay_cache:
         parser.error("--nasdaq-halts-json requires --observation-overlay-cache")
     if args.nasdaq_daily_events_json and not (
@@ -219,10 +228,35 @@ def main(argv: list[str] | None = None) -> int:
             if daily_halt_path is not None and overlay_symbol else None
         )
         poll_seconds_by_run = reader.poll_seconds_by_run() if overlay_symbol else {}
+        historical_reader = None
+        historical_close = None
+        if args.historical_evidence_root is not None:
+            from mb_market_data.overlay_historical_evidence import HistoricalEvidenceReader
+            data_root = args.database.resolve().parent.parent.parent
+            matched = inspect_session(data_root,reader.session_date)
+            if (Path(matched.journal_path).resolve()!=args.database.resolve()
+                    or matched.controller_phase_saved not in ("FINISHED","FINISHED_WITH_FINDINGS")):
+                raise ValueError("Historical evidence completion requires a matched finished daily session")
+            bounds = load_indicator_session_bounds(args.database,reader.session_date)
+            if bounds is None:
+                raise ValueError("Historical evidence completion needs matched regular session bounds")
+            opens,historical_close = bounds
+            historical_reader = HistoricalEvidenceReader(args.historical_evidence_root,
+                session_date=reader.session_date,opens=opens,closes=historical_close,
+                daily_events_path=matched.nasdaq_events_path)
 
         def make_overlay_projector(selected_symbol: str) -> ObservationOverlayProjector:
             """Use only the exact selected-symbol/date cache and halt evidence."""
             selected = selected_symbol.strip().upper()
+            if historical_reader is not None:
+                evidence = historical_reader.for_symbol(selected)
+                return ObservationOverlayProjector(
+                    cache=evidence.cache,symbol=selected,session_date=reader.session_date,
+                    poll_seconds_by_run=poll_seconds_by_run,halt_intervals=evidence.daily_intervals,
+                    historical_halt_intervals=evidence.completed_intervals,
+                    historical_halt_anchors=evidence.anchors,
+                    historical_close_et=historical_close,historical_evidence_note=evidence.note,
+                )
             fixed_cache = (
                 overlay_cache
                 if overlay_cache is not None and overlay_cache.symbol == selected
@@ -271,6 +305,7 @@ def main(argv: list[str] | None = None) -> int:
             symbol_projector_factory=make_overlay_projector if overlay_symbol else None,
             indexed_symbol_projector_factory=selected_index,
             overlay_end_at_utc=(
+                historical_close if historical_reader is not None else
                 overlay_cache.request_end_et if overlay_cache is not None else None
             ),
         )
@@ -424,6 +459,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"OO symbol        : {overlay_symbol}")
     if overlay_cache is not None:
         print(f"OO cache         : {args.observation_overlay_cache}")
+    elif historical_reader is not None:
+        print(f"Historical evidence root: {historical_reader.root}")
+        if replay.observation_overlay is not None:
+            print("OO historical    : "+replay.observation_overlay.historical_evidence_note)
     elif overlay_symbol is not None:
         print("OO candles       : none (quote-only historical replay)")
     if args.nasdaq_halts_json is not None:
