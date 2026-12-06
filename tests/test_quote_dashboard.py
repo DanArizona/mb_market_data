@@ -982,7 +982,9 @@ class TestQuoteDashboard(unittest.TestCase):
         controller = overlay_controller()
         controller.finish()
         controller.activate_live_readonly()
-        app = create_quote_dashboard(controller, live_mode=True)
+        app = create_quote_dashboard(
+            controller, live_mode=True, live_refresh=lambda: (0, "Synthetic committed source"),
+        )
         client = app.server.test_client()
         selector = app.callback_map["activity-section.data"]
         response = client.post("/_dash-update-component", json={
