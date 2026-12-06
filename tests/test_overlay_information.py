@@ -1,4 +1,5 @@
 """Offline provenance tests for the Overlay Information panel."""
+from contextlib import closing
 from datetime import date
 import json
 from pathlib import Path
@@ -20,7 +21,8 @@ class InformationTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.db = self.root / "output" / ("quote_observation_journal_v2_api_opening_" + str(self.day)) / (str(self.day) + ".sqlite3")
         self.db.parent.mkdir(parents=True)
-        with sqlite3.connect(self.db) as db:
+        # Connection context manages transactions; closing releases the Windows file handle.
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.executescript("""
                 PRAGMA user_version=2;
                 CREATE TABLE store_identity(singleton INTEGER, schema_version INTEGER, session_date TEXT, membership_contract TEXT);

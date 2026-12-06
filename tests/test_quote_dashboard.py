@@ -1407,7 +1407,11 @@ class TestQuoteDashboard(unittest.TestCase):
         self.assertIn(b"replay-speed-dropdown", layout.data)
         self.assertIn(b"server-stop", layout.data)
         self.assertNotIn(b"observation-overlay-panel", layout.data)
-        self.assertEqual(len(app.callback_map), 10)
+        self.assertEqual(len(app.callback_map), 11)
+        self.assertTrue(any(
+            any(item["id"] == "information-refresh-tick" for item in callback["inputs"])
+            for callback in app.callback_map.values()
+        ))
         self.assertEqual(stylesheet.status_code, 200)
         self.assertEqual(shutdown_script.status_code, 200)
         self.assertIn(b"Overlay viewer stopped", shutdown_script.data)
