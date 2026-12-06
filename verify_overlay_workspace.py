@@ -53,6 +53,7 @@ def main() -> int:
         "test_overlay_halts",
         "test_overlay_historical_evidence",
         "test_overlay_historical_discovery",
+        "test_historical_overlay_acquisition",
         "test_daily_overlay_render",
         "test_quote_dashboard",
         "test_overlay_information",
@@ -90,7 +91,7 @@ def main() -> int:
     ]
     suite = unittest.defaultTestLoader.loadTestsFromNames(modules)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    expected_tests = 510
+    expected_tests = 519
     passed = result.wasSuccessful() and result.testsRun == expected_tests and not result.skipped
     report = {
         "result": "PASS" if passed else "FAIL",
