@@ -563,6 +563,78 @@ class TestObservationOverlayView(unittest.TestCase):
         self.assertEqual(reference_lines[0].line.color, "rgba(241,185,93,0.7)")
         self.assertIn("dash", {shape.line.dash for shape in reference_lines})
 
+    def test_quote_only_percent_axis_uses_causal_provider_reported_open(self) -> None:
+        evidence = overlay()
+        raw = evidence.quote_points[0]
+        point = replace(raw, response_received_at_utc=raw.available_at_utc,
+                        values=MappingProxyType({
+                            "quote_last_price": 10.4, "quote_open_price": 10.0,
+                            "realtime": 1,
+                            "regular_market_trade_time_ms": int(raw.available_at_utc.timestamp()*1000),
+                        }))
+        quote_only = replace(evidence, cache=None, candles=(), quote_points=(point,))
+        self.assertEqual(default_reference(quote_only),
+                         (10.0, "09:30:05 ET provider-reported quote open"))
+        zoom = {"yaxis.range": [9.5, 10.5]}
+        price = build_observation_overlay_figure(quote_only, units="price", relayout_data=zoom)
+        percent = build_observation_overlay_figure(quote_only, units="percent", relayout_data=zoom)
+        self.assertEqual(percent.layout.yaxis.title.text, "Change from reference")
+        self.assertEqual(percent.layout.yaxis.tickmode, "array")
+        self.assertIn("0%", percent.layout.yaxis.ticktext)
+        self.assertEqual(tuple(price.layout.yaxis.range), tuple(percent.layout.yaxis.range))
+        self.assertEqual(price.layout.uirevision, percent.layout.uirevision)
+        self.assertEqual(
+            [tuple(trace.y) for trace in price.data],
+            [tuple(trace.y) for trace in percent.data],
+        )
+        # A later visible candle supersedes the fallback; a valid explicit
+        # reference supersedes both.
+        with_candle = replace(evidence, quote_points=(point,))
+        self.assertEqual(default_reference(with_candle), (10.25, "09:30 ET candle open"))
+        selected = {"session_date": evidence.session_date.isoformat(),
+                    "symbol": evidence.symbol, "available_at_utc": point.available_at_utc.isoformat(),
+                    "price": 10.4, "label": "Selected quote"}
+        self.assertEqual(resolve_reference(with_candle, selected), (10.4, "Selected quote"))
+        future_candle = replace(with_candle, replay_time_utc=point.available_at_utc)
+        self.assertEqual(default_reference(future_candle), default_reference(quote_only))
+
+    def test_missing_invalid_or_future_quote_open_does_not_invent_percent_reference(self) -> None:
+        evidence = overlay()
+        raw = evidence.quote_points[0]
+        values = {"quote_last_price": 10.4, "quote_open_price": 10.0,
+                  "realtime": 1,
+                  "regular_market_trade_time_ms": int(raw.available_at_utc.timestamp()*1000)}
+        point = replace(raw, response_received_at_utc=raw.available_at_utc, values=values)
+        for bad in (
+            replace(point, values=dict(values, quote_open_price=None)),
+            replace(point, values=dict(values, quote_open_price=0)),
+            replace(point, values=dict(values, quote_open_price=True)),
+            replace(point, values=dict(values, quote_open_price=float("nan"))),
+            replace(point, values=dict(values, realtime=0)),
+            replace(point, status="invalid"),
+            replace(point, response_received_at_utc=None),
+            replace(point, response_received_at_utc=point.available_at_utc + timedelta(seconds=1)),
+            replace(point, values=dict(values, regular_market_trade_time_ms=
+                int((point.available_at_utc-timedelta(days=1)).timestamp()*1000))),
+            replace(point, values=dict(values, regular_market_trade_time_ms=
+                int((point.available_at_utc+timedelta(seconds=1)).timestamp()*1000))),
+            replace(point, available_at_utc=evidence.replay_time_utc+timedelta(seconds=1)),
+        ):
+            with self.subTest(point=bad):
+                quote_only = replace(evidence, cache=None, candles=(), quote_points=(bad,))
+                self.assertIsNone(default_reference(quote_only))
+        quote_only = replace(evidence, cache=None, candles=(), quote_points=(raw,))
+        figure = build_observation_overlay_figure(quote_only, units="percent")
+        self.assertEqual(figure.layout.yaxis.title.text, "Price (0% reference unavailable)")
+        self.assertEqual(figure.layout.yaxis.tickmode, "auto")
+        self.assertIsNone(figure.layout.yaxis.ticktext)
+        selected = {"session_date": evidence.session_date.isoformat(),
+                    "symbol": evidence.symbol, "available_at_utc": raw.available_at_utc.isoformat(),
+                    "price": 10.4, "label": "Selected quote"}
+        self.assertEqual(resolve_reference(quote_only, selected), (10.4, "Selected quote"))
+        explicit = build_observation_overlay_figure(quote_only, units="percent", selected_reference=selected)
+        self.assertEqual(explicit.layout.yaxis.title.text, "Change from reference")
+
     def test_off_hours_filter_and_reference_causality(self) -> None:
         evidence = overlay()
         regular = build_observation_overlay_figure(evidence, off_hours=False)

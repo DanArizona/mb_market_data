@@ -60,6 +60,8 @@ data check. Automatic scheduling of preparation remains a later integration.
 
 **December 6 GUI update:** First Find/Membership increment 3b39ae0 passed 475/475 offline tests and operator's historical desktop review; historical drag intentionally disabled. Operator approved retractable Activity panels and expanded Information panel. Retractable candidate preserves controls and expands workspace (477 expected tests; verification pending). Next Information panel should distinguish actual Overlay startup identity from recorded polling run provenance and unavailable historical fields; future controller startup metadata separate. See [Overlay work plan](runbooks/Overlay_Unified_Release_Plan_2026-11-24.md). No production authorization.
 
+**December 6 retractable-panel acceptance and chart correction:** 67b5615 passed 477/477 and operator confirmed all retract/switch/expand/preserve behaviors. Quote-only historical Percent mode was reported ineffective; candidate makes a causal provider-reported quote open available when no regular candle is visible, retains explicit/candle preference, and clearly reports unavailable reference. 480 expected tests; execution and desktop review pending. Replacement Find artwork and Information panel next. See [Overlay work plan](runbooks/Overlay_Unified_Release_Plan_2026-11-24.md). No production changes.
+
 This is the authoritative high-level project record. Weekly chats—named `week YYYY-MM-DD`—perform detailed planning, implementation, testing, and evidence review. Durable conclusions from those chats should be incorporated here periodically. A weekly plan does not change canonical architecture, status, or priorities until its durable conclusion is promoted into this roadmap.
 
 Status terms used here:

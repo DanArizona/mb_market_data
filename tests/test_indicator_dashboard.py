@@ -236,6 +236,62 @@ class TestIndicatorDashboard(unittest.TestCase):
         self.addCleanup(response.close)
         return response
 
+    def test_quote_only_chart_radio_changes_percent_ticks_and_keeps_viewport(self):
+        ranges = {"AAA": (10.0, 11.0, 9.0), "BBB": (20.0, 21.0, 19.0)}
+        controller = make_controller(candles=False, quote_events=(
+            quote_event(31, price_ranges=ranges), quote_event(36, price_ranges=ranges),
+        ))
+        app, client = self.app(controller)
+        key, callback = next(
+            (key, value) for key, value in app.callback_map.items()
+            if isinstance(value["output"], list)
+            and any(item.component_id == "observation-overlay-chart"
+                    and item.component_property == "figure" for item in value["output"])
+        )
+        original = controller.snapshot().applied_event_count
+        viewport = None
+        figures = []
+        for units in ("price", "percent", "price"):
+            values = {
+                "replay-clock": "synthetic replay",
+                "theme-preference": 0,
+                **{f"observation-overlay-{tier}-size": "standard" for tier in ("uni", "focus", "hot")},
+                **{f"observation-overlay-{tier}-opacity": 50 for tier in ("uni", "focus", "hot")},
+                "observation-overlay-detailed-hover": [],
+                "observation-overlay-shift-hover": False,
+                "observation-overlay-units": units,
+                "observation-overlay-reference": None,
+                "observation-overlay-chart": {"yaxis.range": [9.5, 10.5]},
+                "membership-selected-symbol": "AAA",
+            }
+            response = client.post("/_dash-update-component", json={
+                "output": key,
+                "outputs": [{"id": item.component_id, "property": item.component_property}
+                            for item in callback["output"]],
+                "changedPropIds": ["observation-overlay-units.value"],
+                "inputs": [dict(item, value=values[item["id"]]) for item in callback["inputs"]],
+                "state": [{"id": "theme-preference", "property": "data", "value": "dark"},
+                          {"id": "observation-overlay-viewport", "property": "data", "value": viewport}],
+            })
+            self.addCleanup(response.close)
+            self.assertEqual(response.status_code, 200)
+            updates = response.get_json()["response"]
+            figure = updates["observation-overlay-chart"]["figure"]
+            figures.append(figure)
+            viewport = updates["observation-overlay-viewport"]["data"]
+            axis = figure["layout"]["yaxis"]
+            self.assertEqual(axis["range"], [9.5, 10.5])
+            self.assertEqual(axis["title"]["text"], "Change from reference" if units == "percent" else "Price")
+            self.assertEqual(axis["tickmode"], "array" if units == "percent" else "auto")
+            self.assertIn("provider-reported quote open", updates["observation-overlay-reference-label"]["children"])
+            if units == "percent":
+                self.assertIn("0%", axis["ticktext"])
+            else:
+                self.assertNotIn("ticktext", axis)
+        self.assertEqual(figures[0]["layout"]["xaxis3"]["range"], figures[1]["layout"]["xaxis3"]["range"])
+        self.assertEqual(figures[0]["layout"]["uirevision"], figures[2]["layout"]["uirevision"])
+        self.assertEqual(controller.snapshot().applied_event_count, original)
+
     def test_historical_panel_displays_composed_value_and_receipt_model(self):
         controller = make_controller()
         app, client = self.app(controller)

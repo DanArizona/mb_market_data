@@ -19,6 +19,9 @@ from mb_market_data.observation_overlay import (
     ObservationOverlayData,
     OverlayQuotePoint,
 )
+from mb_market_data.quote_volume_indicators import (
+    _aware, _provider_time, _realtime, eligible_quote_times,
+)
 
 ET = ZoneInfo("America/New_York")
 CHANNEL_COLORS: Mapping[str, str] = MappingProxyType(
@@ -468,11 +471,47 @@ def _regular_hours(value: datetime) -> bool:
 
 
 def default_reference(overlay: ObservationOverlayData) -> tuple[float, str] | None:
-    """Use the first *visible* regular-session candle without future leakage."""
+    """Prefer the first visible regular candle; otherwise a recorded quote open.
 
+    A quote open is a provider-reported reference, not proof of the opening
+    candle price. Use the first eligible observed value, never a last-price
+    proxy or future observation. When the first regular candle becomes visible,
+    it takes precedence. A user-selected reference still overrides both.
+    """
+    instant = _aware(overlay.replay_time_utc)
+    if instant is None or instant.astimezone(ET).date() != overlay.session_date:
+        return None
     for candle in overlay.candles:
-        if _regular_hours(candle.start_et) and candle.open > 0:
+        if (
+            candle.symbol == overlay.symbol
+            and candle.start_et.date() == overlay.session_date
+            and _regular_hours(candle.start_et)
+            and candle.available_at_utc <= instant
+            and math.isfinite(candle.open) and candle.open > 0
+        ):
             return candle.open, f"{candle.start_et:%H:%M} ET candle open"
+
+    opening = datetime.combine(overlay.session_date, REGULAR_OPEN, ET)
+    closing = datetime.combine(overlay.session_date, REGULAR_CLOSE, ET)
+    for point in overlay.quote_points:
+        times = eligible_quote_times(point, instant=instant, opening=opening, closing=closing)
+        if times is None:
+            continue
+        available, received = times
+        if received is None or received > available:
+            continue
+        if point.status != "quote" or not _realtime(point.values.get("realtime")):
+            continue
+        regular_trade = _provider_time(point.values.get("regular_market_trade_time_ms"))
+        if regular_trade is None or not opening <= regular_trade <= received:
+            continue
+        price = point.values.get("quote_open_price")
+        if (
+            isinstance(price, bool) or not isinstance(price, (int, float))
+            or not math.isfinite(price) or price <= 0
+        ):
+            continue
+        return float(price), f"{available.astimezone(ET):%H:%M:%S} ET provider-reported quote open"
     return None
 
 
@@ -600,7 +639,7 @@ def configure_overlay_axis(
     ] + list(points)
     axis = figure.layout.yaxis
     if units != "percent" or reference is None:
-        axis.title.text = "Price"
+        axis.title.text = "Price (0% reference unavailable)" if units == "percent" else "Price"
         axis.tickmode = "auto"
         axis.tickvals = None
         axis.ticktext = None

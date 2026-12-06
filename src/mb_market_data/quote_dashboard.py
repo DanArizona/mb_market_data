@@ -230,7 +230,7 @@ def _overlay_display_controls(html: Any, dcc: Any) -> Any:
                         className="control-button overlay-reference-button",
                     ),
                     html.Button(
-                        "Reset to first regular open",
+                        "Reset to default 0% reference",
                         id="observation-overlay-reset-reference",
                         className="overlay-reset-button",
                     ),
@@ -2495,7 +2495,11 @@ def create_quote_dashboard(
             reference_label = (
                 f"0%: ${reference[0]:g} · {reference[1]}"
                 if reference is not None
-                else "0% reference waits for the first completed regular candle"
+                else (
+                    ("Percent unavailable; showing Price. " if units == "percent" else "")
+                    + "0% reference waits for an eligible regular-session candle or quote open. "
+                    "Use Set 0% reference to choose a visible price."
+                )
             )
             return (
                 overlay_view.current_band_label,

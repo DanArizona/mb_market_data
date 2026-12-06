@@ -1296,9 +1296,9 @@ class TestQuoteDashboard(unittest.TestCase):
         )
         self.assertEqual(layout["height"], 800)
         self.assertEqual(layout["hovermode"], "closest")
-        self.assertEqual(layout["yaxis"]["title"]["text"], "Price")
+        self.assertEqual(layout["yaxis"]["title"]["text"], "Price (0% reference unavailable)")
         self.assertIn(
-            "waits for", body["observation-overlay-reference-label"]["children"]
+            "Percent unavailable; showing Price", body["observation-overlay-reference-label"]["children"]
         )
         self.assertEqual(
             body["observation-overlay-chart"]["className"],
