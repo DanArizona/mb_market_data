@@ -71,6 +71,16 @@ class InformationTests(unittest.TestCase):
         rows = dict(dict(polling_sections(self.db, self.day))["Polling controller"])
         self.assertEqual(rows["Saved controller plan"], NOT_RECORDED)
 
+    def test_polling_runs_follow_channel_order_and_keep_restarts(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            # HOT started before FOCUS in this saved journal.
+            db.execute("UPDATE poll_run SET started_at_utc=? WHERE run_id='run-2'",
+                       ("2026-12-04T14:29:59+00:00",))
+        runs = [(title, dict(rows)["Run ID"]) for title, rows in polling_sections(self.db, self.day)
+                if title.startswith("Polling run:")]
+        self.assertEqual(runs, [("Polling run: UNI", "run-0"), ("Polling run: FOCUS", "run-1"),
+                                ("Polling run: HOT", "run-2"), ("Polling run: HOT", "run-3")])
+
     def test_wrong_date_never_attributes_runs(self):
         sections = polling_sections(self.db, date(2026, 12, 3))
         self.assertFalse(any(title.startswith("Polling run:") for title, _ in sections))

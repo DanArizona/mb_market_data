@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 import sqlite3
@@ -1106,21 +1107,40 @@ def create_quote_dashboard(
         ]
         return [("Session", session), *extra]
 
-    def information_children(sections: Sections) -> list[Any]:
+    def information_rows(rows: list[tuple[str, str]]) -> list[Any]:
         return [
-            html.Section([
-                html.H3(heading),
-                html.Dl([
-                    component
-                    for label, value in rows
-                    for component in (
-                        html.Dt(label),
-                        html.Dd(value),
-                    )
-                ], className="sidebar-information-list"),
-            ], className="information-group")
-            for heading, rows in sections
+            component
+            for label, value in rows
+            for component in (html.Dt(label), html.Dd(value))
         ]
+
+    def information_group(heading: str, children: list[Any], key: str) -> Any:
+        expanded = heading.casefold() in {"session", "overlay", "polling evidence"}
+        return html.Details(
+            [html.Summary(heading), *children],
+            id="information-group-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24],
+            open=expanded,
+            className="information-group",
+            **{"data-information-key": key, "data-information-default-open": "true" if expanded else "false"},
+        )
+
+    def information_children(sections: Sections) -> list[Any]:
+        groups = []
+        occurrences: dict[str, int] = {}
+        for heading, rows in sections:
+            # A restarted worker has a new run ID even when its channel title
+            # is identical. Never let its arrival reset a different section.
+            run_id = dict(rows).get("Run ID") if heading.startswith("Polling run:") else None
+            if run_id:
+                key = "run:" + run_id
+            else:
+                occurrence = occurrences.get(heading, 0)
+                occurrences[heading] = occurrence + 1
+                key = f"section:{heading}:{occurrence}"
+            groups.append(information_group(
+                heading, [html.Dl(information_rows(rows), className="sidebar-information-list")], key,
+            ))
+        return groups
 
     initial_information = information_sections()
 
@@ -1295,11 +1315,22 @@ def create_quote_dashboard(
                                     ])),
                                 ], className="information-copy-control"),
                             ], className="information-heading"),
-                            html.Dl([
-                                html.Dt("Chart symbol"),
-                                html.Dd(replay.observation_overlay.symbol if replay.observation_overlay is not None else "None loaded", id="chart-symbol-current"),
-                            ], className="sidebar-information-list"),
-                            html.Div(information_children(initial_information), id="information-content"),
+                            information_group(
+                                "Session",
+                                [
+                                    html.Dl([
+                                        html.Dt("Chart symbol"),
+                                        html.Dd(replay.observation_overlay.symbol if replay.observation_overlay is not None else "None loaded", id="chart-symbol-current"),
+                                    ], className="sidebar-information-list information-session-symbol"),
+                                    html.Dl(
+                                        information_rows(initial_information[0][1]),
+                                        id="information-session-content",
+                                        className="sidebar-information-list",
+                                    ),
+                                ],
+                                "section:Session:0",
+                            ),
+                            html.Div(information_children(initial_information[1:]), id="information-content"),
                         ],
                         id="sidebar-information",
                         className="side-section",
@@ -2345,6 +2376,7 @@ def create_quote_dashboard(
         )
 
     @app.callback(
+        Output("information-session-content", "children"),
         Output("information-content", "children"),
         Output("information-copy", "content"),
         Input("information-refresh-tick", "n_intervals"),
@@ -2352,12 +2384,12 @@ def create_quote_dashboard(
         Input("chart-symbol-current", "children"),
         prevent_initial_call=True,
     )
-    def refresh_information(_ticks: int, selected: str, symbol: str) -> tuple[Any, Any]:
+    def refresh_information(_ticks: int, selected: str, symbol: str) -> tuple[Any, Any, Any]:
         if selected != "information":
-            return no_update, no_update
+            return no_update, no_update, no_update
         sections = information_sections()
         copy_sections = [(sections[0][0], [("Chart symbol", symbol or "None loaded"), *sections[0][1]]), *sections[1:]]
-        return information_children(sections), copy_information(copy_sections)
+        return information_rows(sections[0][1]), information_children(sections[1:]), copy_information(copy_sections)
 
     @app.callback(
         Output("theme-preference", "data"),

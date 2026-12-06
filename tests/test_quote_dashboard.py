@@ -1028,6 +1028,79 @@ class TestQuoteDashboard(unittest.TestCase):
         self.assertIn("Git commit: viewer-commit", copied)
         self.assertIn("Git commit (recorded): collector-commit", copied)
 
+    def test_information_groups_default_states_and_refresh_identity(self) -> None:
+        controller = overlay_controller()
+        saved_sections = [
+            ("Overlay", [("Git commit", "viewer-commit")]),
+            ("Polling evidence", [("Recorded polling runs", "3")]),
+            ("Polling controller", [("Cadence profile", "interleaved-v1")]),
+            ("Polling run: UNI", [("Run ID", "uni-0")]),
+            ("Polling run: FOCUS", [("Run ID", "focus-0")]),
+            ("Polling run: HOT", [("Run ID", "hot-0")]),
+        ]
+        app = create_quote_dashboard(controller, information_reader=lambda: saved_sections)
+        client = app.server.test_client()
+        layout = client.get("/_dash-layout")
+        self.addCleanup(layout.close)
+        self.assertEqual(layout.status_code, 200)
+
+        def details(node):
+            if isinstance(node, list):
+                for value in node:
+                    yield from details(value)
+            elif isinstance(node, dict):
+                props = node.get("props", {})
+                if node.get("type") == "Details" and "data-information-key" in props:
+                    yield props
+                for value in node.values():
+                    yield from details(value)
+
+        groups = list(details(layout.get_json()))
+        self.assertEqual([group["children"][0]["props"]["children"] for group in groups],
+                         ["Session", "Overlay", "Polling evidence", "Polling controller",
+                          "Polling run: UNI", "Polling run: FOCUS", "Polling run: HOT"])
+        self.assertEqual([group["open"] for group in groups], [True, True, True, False, False, False, False])
+        self.assertIn("chart-symbol-current", json.dumps(groups[0]))
+        self.assertEqual(layout.data.count(b'"id":"chart-symbol-current"'), 1)
+        keys = [group["data-information-key"] for group in groups]
+        self.assertEqual(len(set(keys)), len(keys))
+        self.assertEqual(keys[-3:], ["run:uni-0", "run:focus-0", "run:hot-0"])
+
+        # A live refresh may add a restarted worker. Its key is distinct and
+        # the prior runs retain their identities; the stable Session wrapper
+        # is not replaced by the refresh callback.
+        saved_sections.insert(4, ("Polling run: UNI", [("Run ID", "uni-1")]))
+        callback_key, callback = next((key, value) for key, value in app.callback_map.items()
+                                      if any(item["id"] == "information-refresh-tick" for item in value["inputs"]))
+        response = client.post("/_dash-update-component", json={
+            "output": callback_key,
+            "outputs": [{"id": item.component_id, "property": item.component_property} for item in callback["output"]],
+            "inputs": [
+                {"id": "information-refresh-tick", "property": "n_intervals", "value": 1},
+                {"id": "activity-section", "property": "data", "value": "information"},
+                {"id": "chart-symbol-current", "property": "children", "value": "MSFT"},
+            ],
+            "state": [],
+            "changedPropIds": ["information-refresh-tick.n_intervals"],
+        })
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code, 200)
+        result = response.get_json()["response"]
+        refreshed = list(details(result["information-content"]["children"]))
+        refreshed_keys = [group["data-information-key"] for group in refreshed]
+        self.assertEqual(refreshed_keys, [*keys[1:4], "run:uni-0", "run:uni-1", "run:focus-0", "run:hot-0"])
+        self.assertNotIn("chart-symbol-current", json.dumps(result["information-session-content"]))
+        self.assertFalse(next(group["open"] for group in refreshed if group["data-information-key"] == "run:uni-1"))
+        copied = result["information-copy"]["content"]
+        for value in ("Chart symbol: MSFT", "Run ID: uni-0", "Run ID: uni-1",
+                      "Run ID: focus-0", "Run ID: hot-0", "Cadence profile: interleaved-v1"):
+            self.assertIn(value, copied)
+        script = client.get("/assets/overlay_information_sections.js")
+        self.addCleanup(script.close)
+        self.assertEqual(script.status_code, 200)
+        self.assertIn(b"choices.get(key)", script.data)
+        self.assertIn(b"new MutationObserver(reconcile)", script.data)
+
     def test_live_activity_cannot_open_disabled_time_controls(self) -> None:
         controller = overlay_controller()
         controller.finish()

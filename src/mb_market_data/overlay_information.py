@@ -203,6 +203,10 @@ def polling_sections(database: Path, session_date: date) -> Sections:
         ])
         plan_rows.extend((label, display(plan.get(key))) for key, label in PLAN_FIELDS)
     sections.append(("Polling controller", plan_rows))
+    # Present the hierarchy in operator order, retaining chronological order
+    # within each channel (including restarts). Unknown channels follow HOT.
+    channel_order = {"uni": 0, "focus": 1, "hot": 2}
+    run_rows.sort(key=lambda raw: channel_order.get(str(_object(raw[-1]).get("watchlist_kind")).lower(), 3))
     for raw in run_rows:
         channel = _object(raw[-1]).get("watchlist_kind")
         sections.append((f"Polling run: {channel.upper() if isinstance(channel, str) else 'Unknown channel'}", _run_rows(raw)))

@@ -1689,14 +1689,40 @@ h1 {
 
 .information-group {
   border-top: 1px solid var(--line);
-  margin-top: 1rem;
-  padding-top: 0.7rem;
+  margin-top: 0.55rem;
+  padding-top: 0.35rem;
+  min-width: 0;
 }
 
-.information-group h3 {
+.information-group > summary {
   color: var(--ink);
   font-size: 0.94rem;
-  margin: 0 0 0.4rem;
+  font-weight: 750;
+  padding: 0.45rem 0.25rem;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 0.25rem;
+}
+
+.information-group > summary:hover {
+  background: var(--surface-raised);
+}
+
+.information-group > summary:focus-visible {
+  outline: 2px solid var(--sea);
+  outline-offset: -2px;
+}
+
+.information-group > summary::marker {
+  color: var(--sea);
+}
+
+.information-group > .sidebar-information-list {
+  margin: 0.2rem 0 0.75rem 0.25rem;
+}
+
+.information-group > .information-session-symbol {
+  margin-bottom: 0;
 }
 
 .sidebar-information-list dd {
