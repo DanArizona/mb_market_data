@@ -1820,3 +1820,23 @@ body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .Calendar
 body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarDay__default:not(.CalendarDay__blocked_calendar):not(.CalendarDay__blocked_out_of_range):hover {
   background:#24465d; color:#eef7ff;
 }
+
+
+/* The workspace mode selector lives with the calendar and replay controls. */
+.replay-controls .workspace-mode-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 0.35rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+.replay-controls .workspace-mode-heading { margin: 0; }
+.replay-controls .workspace-mode-control { width: 100%; box-sizing: border-box; }
+.replay-controls .workspace-mode-note { margin: 0; line-height: 1.4; }
+.workspace-context-bar { justify-content: flex-end; }
+.replay-controls .DateInput_input__disabled,
+.replay-controls .replay-seek-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

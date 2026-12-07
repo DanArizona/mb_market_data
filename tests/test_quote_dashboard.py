@@ -1101,7 +1101,7 @@ class TestQuoteDashboard(unittest.TestCase):
         self.assertIn(b"choices.get(key)", script.data)
         self.assertIn(b"new MutationObserver(reconcile)", script.data)
 
-    def test_live_activity_cannot_open_disabled_time_controls(self) -> None:
+    def test_live_activity_opens_time_controls_with_replay_disabled(self) -> None:
         controller = overlay_controller()
         controller.finish()
         controller.activate_live_readonly()
@@ -1121,7 +1121,64 @@ class TestQuoteDashboard(unittest.TestCase):
             "changedPropIds": ["activity-replay.n_clicks"],
         })
         self.addCleanup(response.close)
-        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["response"]["activity-section"]["data"], "replay")
+        layout = client.get("/_dash-layout")
+        self.addCleanup(layout.close)
+        def find(node, component_id):
+            if isinstance(node, dict):
+                if node.get("props", {}).get("id") == component_id:
+                    return node["props"]
+                for value in node.values():
+                    found = find(value, component_id)
+                    if found is not None:
+                        return found
+            elif isinstance(node, list):
+                for value in node:
+                    found = find(value, component_id)
+                    if found is not None:
+                        return found
+            return None
+        tree=layout.get_json()
+        self.assertFalse(find(tree,"activity-replay").get("disabled",False))
+        panel=find(tree,"replay-controls-panel")
+        self.assertEqual(find(panel,"workspace-mode")["value"],"real-time")
+        self.assertIsNone(find(find(tree,"main-workspace"),"workspace-mode"))
+        for component_id in (
+            "historical-date-picker","historical-date-prev","historical-date-next",
+            "replay-toggle","replay-step","replay-restart","replay-seek-time",
+            "replay-seek","replay-speed",
+        ):
+            self.assertTrue(find(panel,component_id)["disabled"], component_id)
+        self.assertTrue(find(tree,"replay-tick")["disabled"])
+
+    def test_live_replay_callback_cannot_reenable_controls_or_mutate_state(self):
+        controller=overlay_controller()
+        controller.finish()
+        controller.activate_live_readonly()
+        before=controller.snapshot()
+        app=create_quote_dashboard(controller,live_mode=True,live_refresh=lambda:(0,"committed"))
+        client=app.server.test_client()
+        key,cb=next((key,cb) for key,cb in app.callback_map.items()
+                    if any(i["id"]=="replay-toggle" for i in cb["inputs"]))
+        outputs=[{"id":o.component_id,"property":o.component_property} for o in cb["output"]]
+        for trigger in ("replay-toggle","replay-restart","replay-seek","replay-step","replay-speed"):
+            with self.subTest(trigger=trigger):
+                prop="value" if trigger=="replay-speed" else "n_clicks"
+                values={"replay-speed":390,"live-refresh-count":{"event_count":before.applied_event_count,"refresh":1}}
+                response=client.post("/_dash-update-component",json={
+                    "output":key,"outputs":outputs,
+                    "inputs":[dict(i,value=values.get(i["id"],1)) for i in cb["inputs"]],
+                    "state":[dict(i,value=before.applied_event_count if i["id"]=="rendered-event-count" else "10:00:00") for i in cb["state"]],
+                    "changedPropIds":[f"{trigger}.{prop}"],
+                })
+                self.addCleanup(response.close)
+                self.assertEqual(response.status_code,200,response.data[:500])
+                result=response.get_json()["response"]
+                for item in ("replay-toggle","replay-step","replay-tick"):
+                    self.assertTrue(result[item]["disabled"])
+                self.assertEqual(result["replay-status"]["children"],"Following committed journal")
+                self.assertEqual(controller.snapshot(),before)
 
     def test_operational_health_refreshes_while_replay_is_paused_without_advancing_it(self):
         controller = two_event_controller()
@@ -1312,7 +1369,8 @@ class TestQuoteDashboard(unittest.TestCase):
         )
         workspace_children = main_workspace["props"]["children"]
         self.assertEqual(len(workspace_children), 2)
-        self.assertIsNotNone(find_component(workspace_children[0], "workspace-mode"))
+        self.assertIsNone(find_component(main_workspace, "workspace-mode"))
+        self.assertIsNotNone(find_component(find_component(tree, "replay-controls-panel"), "workspace-mode"))
         self.assertEqual(workspace_children[1]["props"]["id"], "dashboard-tabs")
         self.assertIn("observation-overlay-units", json.dumps(sidebar))
         self.assertNotIn("observation-overlay-units", json.dumps(chart_panel))

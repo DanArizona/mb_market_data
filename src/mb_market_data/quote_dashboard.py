@@ -909,8 +909,13 @@ def _column_definitions() -> list[dict[str, Any]]:
 
 
 def _control_values(
-    replay: DashboardReplaySnapshot,
+    replay: DashboardReplaySnapshot, *, live_mode: bool = False,
 ) -> tuple[str, bool, bool, bool, str, str, str, str, dict[str, str]]:
+    if live_mode:
+        return ("Play", True, True, True, "Following committed journal",
+                "replay-status", _time_text(replay.replay_time_utc),
+                f"{replay.applied_event_count:,} committed events",
+                {"width": "0%"})
     status = replay.status
     status_label = (
         "Playing"
@@ -1058,7 +1063,7 @@ def create_quote_dashboard(
     if historical_refresh is not None and replay.observation_overlay is None:
         raise ValueError("Historical acquisition attachment requires an Overlay")
     view = build_quote_dashboard_view(replay.state)
-    controls = _control_values(replay)
+    controls = _control_values(replay, live_mode=live_mode)
     indicator_open, indicator_close = indicator_session_bounds or (None, None)
 
     def indicator_children(overlay: ObservationOverlayData | None, rolling_seconds: int = DEFAULT_ROLLING_SECONDS) -> list[Any]:
@@ -1330,7 +1335,7 @@ def create_quote_dashboard(
                     _activity_button(html, "information", "ⓘ", "Information", active=replay.observation_overlay is None),
                     _activity_button(html, "find", "", "Find", active=False, asset_url=app.get_asset_url("find_icon_8db0c2.webp")),
                     _activity_button(html, "graph", "▥", "Graph Setups", active=replay.observation_overlay is not None),
-                    _activity_button(html, "replay", "◷", "Time Controls", active=False, disabled=live_mode),
+                    _activity_button(html, "replay", "◷", "Time Controls", active=False),
                     _activity_button(html, "backtest", "◇", "Backtest Settings", active=False),
                     _activity_button(html, "trading", "$", "Trading", active=False),
                 ],
@@ -1421,6 +1426,44 @@ def create_quote_dashboard(
             html.Section(
                 [
                     html.H2("Time Controls", className="side-section-title"),
+                    html.Div(
+                        [
+                            html.H2("Workspace mode", className="workspace-mode-heading"),
+                            dcc.RadioItems(
+                                id="workspace-mode",
+                                options=[
+                                    {"label": "Real Time", "value": "real-time", "disabled": not live_mode},
+                                    {"label": "Historical", "value": "historical", **({"disabled": True} if live_mode else {})},
+                                    {"label": "Backtest", "value": "backtest", "disabled": True},
+                                ],
+                                value="real-time" if live_mode else "historical",
+                                inline=True,
+                                className="workspace-mode-control",
+                            ),
+                            html.P(
+                                "Following the attached live session. Calendar and replay controls are disabled."
+                                if live_mode else
+                                "Real Time requires a separately validated live-session attachment.",
+                                className="workspace-mode-note",
+                            ),
+                        ],
+                        className="workspace-mode-picker",
+                    ),
+                    *([
+                        html.Div([
+                            html.Label("Session date",htmlFor="historical-date-picker"),
+                            html.Div([
+                                html.Button("‹",id="historical-date-prev",className="control-button",
+                                            title="Disabled during Real Time",disabled=True),
+                                dcc.DatePickerSingle(id="historical-date-picker",
+                                    date=str(replay.state.session_date) if replay.state.session_date else None,
+                                    display_format="YYYY-MM-DD",clearable=False,disabled=True,
+                                    className="historical-date-picker"),
+                                html.Button("›",id="historical-date-next",className="control-button",
+                                            title="Disabled during Real Time",disabled=True),
+                            ],className="historical-date-row"),
+                        ],className="historical-date-controls")
+                    ] if live_mode else []),
                     *([
                         html.Div([
                             html.Label("Historical session date",htmlFor="historical-date-picker"),
@@ -1464,6 +1507,7 @@ def create_quote_dashboard(
                             html.Button(
                                 "Restart",
                                 id="replay-restart",
+                                disabled=live_mode,
                                 className="control-button",
                             ),
                             html.Label(
@@ -1471,6 +1515,7 @@ def create_quote_dashboard(
                                     html.Span("Seek time ET"),
                                     dcc.Input(
                                         id="replay-seek-time",
+                                        disabled=live_mode,
                                         type="text",
                                         placeholder="HH:MM:SS",
                                         maxLength=8,
@@ -1486,6 +1531,7 @@ def create_quote_dashboard(
                             html.Button(
                                 "Seek",
                                 id="replay-seek",
+                                disabled=live_mode,
                                 className="control-button",
                             ),
                         ],
@@ -1512,6 +1558,7 @@ def create_quote_dashboard(
                                     },
                                 ],
                                 value=replay.speed,
+                                disabled=live_mode,
                                 clearable=False,
                                 searchable=False,
                                 className="replay-speed-dropdown",
@@ -1564,23 +1611,6 @@ def create_quote_dashboard(
                 [
                     html.Section(
                         [
-                            html.Div(
-                                [
-                                    html.H2("Workspace mode", className="workspace-mode-heading"),
-                                    dcc.RadioItems(
-                                        id="workspace-mode",
-                                        options=[
-                                            {"label": "Real Time", "value": "real-time", "disabled": not live_mode},
-                                            {"label": "Historical", "value": "historical", **({"disabled": True} if live_mode else {})},
-                                            {"label": "Backtest", "value": "backtest", "disabled": True},
-                                        ],
-                                        value="real-time" if live_mode else "historical",
-                                        inline=True,
-                                        className="workspace-mode-control",
-                                    ),
-                                ],
-                                className="workspace-mode-picker",
-                            ),
                             html.Div(
                                 [
                                     html.Strong(
@@ -2466,7 +2496,7 @@ def create_quote_dashboard(
         """Toggle the chosen panel without remounting any controls."""
         current = args[-1]
         selected = str(ctx.triggered_id or "").removeprefix("activity-")
-        if selected not in ACTIVITY_SECTIONS or (live_mode and selected == "replay"):
+        if selected not in ACTIVITY_SECTIONS:
             return no_update
         return ACTIVITY_RETRACTED if selected == current else selected
 
@@ -2481,7 +2511,7 @@ def create_quote_dashboard(
         Input("activity-section", "data"),
     )
     def display_activity(selected: str | None) -> tuple[Any, ...]:
-        if selected not in (*ACTIVITY_SECTIONS, ACTIVITY_RETRACTED) or (live_mode and selected == "replay"):
+        if selected not in (*ACTIVITY_SECTIONS, ACTIVITY_RETRACTED):
             selected = "information"
         visible = {"display": "block"}
         hidden = {"display": "none"}
@@ -2846,7 +2876,7 @@ def create_quote_dashboard(
         else:
             updated = controller.snapshot()
 
-        control_values: tuple[Any, ...] = _control_values(updated)
+        control_values: tuple[Any, ...] = _control_values(updated, live_mode=live_mode)
         if seek_error is not None:
             error_values = list(control_values)
             error_values[4] = seek_error
