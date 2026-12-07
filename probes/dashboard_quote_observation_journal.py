@@ -124,6 +124,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--historical-evidence-root",type=Path,
         help="Read-only dated one-minute experiment bundles and shared Nasdaq archive; completed historical journals only")
+    parser.add_argument("--enable-historical-acquisition",action="store_true",
+        help="Loopback-only nonsecret symbol intent to a separately attended historical acquisition service")
     halts = parser.add_mutually_exclusive_group()
     halts.add_argument(
         "--nasdaq-halts-json",
@@ -166,6 +168,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                 or args.observation_overlay_cache is not None
                 or args.nasdaq_halts_json is not None or args.nasdaq_daily_events_json is not None):
             parser.error("Historical evidence completion is separate from Real Time and explicit legacy evidence inputs")
+    if args.enable_historical_acquisition and (
+        args.historical_evidence_root is None or args.real_time_data_root is not None
+        or args.host!="127.0.0.1"
+    ):
+        parser.error("Historical acquisition requires explicit historical evidence and exact loopback")
     if args.nasdaq_halts_json and not args.observation_overlay_cache:
         parser.error("--nasdaq-halts-json requires --observation-overlay-cache")
     if args.nasdaq_daily_events_json and not (
@@ -418,6 +425,14 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return newly_committed + int(changed), detail + label
             live_refresh = refresh_with_live_evidence
+        historical_refresh = None
+        if getattr(args,"enable_historical_acquisition",False):
+            if historical_reader is None or live_tail is not None or args.host!="127.0.0.1":
+                raise ValueError("Historical acquisition requires completed historical loopback attachment")
+            from mb_market_data.overlay_historical_service import HistoricalServiceChannel, HistoricalSelectionBridge
+            channel = HistoricalServiceChannel(historical_reader.root,data_root,reader.session_date)
+            bridge = HistoricalSelectionBridge(channel)
+            historical_refresh = partial(bridge.tick,controller)
         replay = controller.snapshot()
         viewer_rows = overlay_rows(
             PROJECT_ROOT,
@@ -443,6 +458,7 @@ def main(argv: list[str] | None = None) -> int:
                 else None
             ),
             operator_actions=operator_actions,
+            historical_refresh=historical_refresh,
             acquisition_health_reader=partial(read_health_status,
                 args.polling_health_directory or args.database.parent.parent / "polling_health" / str(reader.session_date),
                 journal=args.database, session_date=reader.session_date),

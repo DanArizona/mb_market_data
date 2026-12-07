@@ -379,7 +379,20 @@ class QuoteDashboardReplayController:
                 intervals, symbol=symbol, session_date=session_date,
             )
 
-    def select_overlay_symbol(self, symbol: str) -> DashboardReplaySnapshot:
+    def refresh_historical_overlay(self, expected_symbol: str) -> bool:
+        """Refresh only the selected historical evidence; retain replay position."""
+        with self._lock:
+            if self._live_readonly:
+                raise RuntimeError("Historical evidence refresh cannot update Real Time")
+            current = self._overlay_projector
+            if current is None or current.symbol != expected_symbol:
+                return False
+            if current.historical_evidence_note is None:
+                raise ValueError("Historical evidence refresh requires explicit attachment")
+            self.select_overlay_symbol(expected_symbol, _refresh=True)
+            return True
+
+    def select_overlay_symbol(self, symbol: str, *, _refresh: bool = False) -> DashboardReplaySnapshot:
         """Switch the inspected symbol without changing the main replay clock.
 
         Rebuild only the selected-symbol Overlay from the same immutable event
@@ -391,7 +404,9 @@ class QuoteDashboardReplayController:
             raise ValueError("Chart symbol must be nonblank text")
         normalized = symbol.strip().upper()
         with self._lock:
-            if self._overlay_projector is not None and self._overlay_projector.symbol == normalized:
+            if _refresh and self._live_readonly:
+                raise RuntimeError("Historical evidence refresh cannot update Real Time")
+            if not _refresh and self._overlay_projector is not None and self._overlay_projector.symbol == normalized:
                 return self.snapshot()
             if self._symbol_projector_factory is None:
                 raise RuntimeError("Historical chart symbol switching is unavailable")

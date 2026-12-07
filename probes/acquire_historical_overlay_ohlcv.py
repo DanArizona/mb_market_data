@@ -90,7 +90,8 @@ def publish(folder, raw, meta):
         staging.rename(folder)
 
 
-def run(reader, symbol, *, market_data_root, fetch=False, client_factory=None, clock=utcnow):
+def run(reader, symbol, *, market_data_root, fetch=False, client_factory=None,
+        clock=utcnow, close_client=True):
     symbol = _symbol(symbol)
     if _clock(clock) < reader.closes:
         raise ValueError("Only completed sessions may be acquired")
@@ -149,7 +150,7 @@ def run(reader, symbol, *, market_data_root, fetch=False, client_factory=None, c
             result.update(status="ACQUISITION_ERROR",error_type=type(error).__name__)
             return result
         finally:
-            if client is not None:
+            if close_client and client is not None:
                 close = getattr(client,"close",None)
                 if callable(close):
                     try:

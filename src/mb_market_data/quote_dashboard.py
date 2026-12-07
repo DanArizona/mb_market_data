@@ -1012,6 +1012,7 @@ def create_quote_dashboard(
     live_refresh: Callable[[], tuple[int, str]] | None = None,
     live_mode: bool = False,
     live_symbol_selection_sink: Callable[[str], None] | None = None,
+    historical_refresh: Callable[[], tuple[bool, str]] | None = None,
     operator_actions: Any | None = None,
     synthetic_operator_demo: bool = False,
     indicator_session_bounds: tuple[datetime, datetime] | None = None,
@@ -1044,11 +1045,15 @@ def create_quote_dashboard(
         raise ValueError("Manual operator actions are not permitted in Historical or Backtest")
     if live_symbol_selection_sink is not None and not live_mode:
         raise ValueError("OHLCV capture selection requires explicitly enabled Real Time")
+    if historical_refresh is not None and live_mode:
+        raise ValueError("Historical acquisition attachment is separate from Real Time")
     operator_enabled = operator_actions is not None
     if synthetic_operator_demo and not (live_mode and operator_enabled):
         raise ValueError("Synthetic operator labeling requires controlled Real Time")
     operator_token = secrets.token_urlsafe(32) if operator_enabled else None
     replay = controller.snapshot()
+    if historical_refresh is not None and replay.observation_overlay is None:
+        raise ValueError("Historical acquisition attachment requires an Overlay")
     view = build_quote_dashboard_view(replay.state)
     controls = _control_values(replay)
     indicator_open, indicator_close = indicator_session_bounds or (None, None)
@@ -1158,6 +1163,9 @@ def create_quote_dashboard(
             ),
             *([dcc.Interval(id="acquisition-health-tick", interval=5_000)] if acquisition_health_reader else []),
             *([dcc.Interval(id="live-tail-tick", interval=5_000)] if live_mode else []),
+            *([dcc.Interval(id="historical-refresh-tick", interval=3_000),
+               dcc.Store(id="historical-refresh-count", data=-1)]
+              if historical_refresh is not None else []),
             *([dcc.Store(
                 id="live-refresh-count",
                 data={"event_count": replay.applied_event_count, "refresh": -1},
@@ -1568,6 +1576,10 @@ def create_quote_dashboard(
                                             )
                                         ] if live_mode else []
                                     ),
+                                    *([html.Div("Historical acquisition: checking separate service…",
+                                                id="historical-acquisition-status",
+                                                className="workspace-mode-note")]
+                                      if historical_refresh is not None else []),
                                 ],
                                 className="workspace-mode-context",
                             ),
@@ -1766,6 +1778,20 @@ def create_quote_dashboard(
                       Input("acquisition-health-tick", "n_intervals"))
         def update_acquisition_health(_ticks: int) -> list[Any]:
             return _acquisition_health_panel(html, acquisition_health_reader())
+
+    if historical_refresh is not None:
+        @app.callback(
+            Output("historical-refresh-count", "data"),
+            Output("historical-acquisition-status", "children"),
+            Input("historical-refresh-tick", "n_intervals"),
+        )
+        def refresh_historical_evidence(tick):
+            try:
+                changed, detail = historical_refresh()
+                return tick if changed else no_update, detail
+            except Exception as error:
+                return no_update, ("Historical evidence unavailable ("+type(error).__name__
+                    +"); current chart retained. No provider client in viewer.")
 
     if live_mode:
         @app.callback(
@@ -2432,9 +2458,10 @@ def create_quote_dashboard(
             ),
             Input("membership-selected-symbol", "data"),
             Input("indicator-rolling-seconds", "value"),
+            *([Input("historical-refresh-count", "data")] if historical_refresh is not None else []),
         )
         def update_volume_indicators(
-            _clock_or_refresh: Any, selected_symbol: str | None, rolling_seconds: int,
+            _clock_or_refresh: Any, selected_symbol: str | None, rolling_seconds: int, *_historical,
         ) -> Any:
             overlay = controller.snapshot().observation_overlay
             if (
@@ -2524,6 +2551,7 @@ def create_quote_dashboard(
             Input("observation-overlay-reference", "data"),
             Input("observation-overlay-chart", "relayoutData"),
             Input("membership-selected-symbol", "data"),
+            *([Input("historical-refresh-count", "data")] if historical_refresh is not None else []),
             State("theme-preference", "data"),
             State("observation-overlay-viewport", "data"),
         )
@@ -2542,9 +2570,9 @@ def create_quote_dashboard(
             selected_reference: Mapping[str, Any] | None,
             relayout_data: Mapping[str, Any] | None,
             _selected_symbol: str | None,
-            stored_theme: str | None,
-            stored_viewport: Mapping[str, Any] | None,
+            *refresh_and_state: Any,
         ) -> tuple[Any, ...]:
+            stored_theme, stored_viewport = refresh_and_state[-2:]
             overlay = controller.snapshot().observation_overlay
             if overlay is None:
                 return (no_update,) * 10
