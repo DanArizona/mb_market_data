@@ -124,6 +124,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--historical-evidence-root",type=Path,
         help="Read-only dated one-minute experiment bundles and shared Nasdaq archive; completed historical journals only")
+    parser.add_argument("--enable-historical-date-selection",action="store_true",
+        help="Experimental calendar over validated completed historical sessions; loopback only")
     parser.add_argument("--enable-historical-acquisition",action="store_true",
         help="Loopback-only nonsecret symbol intent to a separately attended historical acquisition service")
     halts = parser.add_mutually_exclusive_group()
@@ -168,6 +170,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                 or args.observation_overlay_cache is not None
                 or args.nasdaq_halts_json is not None or args.nasdaq_daily_events_json is not None):
             parser.error("Historical evidence completion is separate from Real Time and explicit legacy evidence inputs")
+    if args.enable_historical_date_selection and (
+        args.historical_evidence_root is None or args.host!="127.0.0.1"
+        or args.real_time_data_root is not None or args.polling_health_directory is not None
+    ):
+        parser.error("Historical date selection requires dated historical evidence, default dated health paths and exact loopback")
     if args.enable_historical_acquisition and (
         args.historical_evidence_root is None or args.real_time_data_root is not None
         or args.host!="127.0.0.1"
@@ -438,18 +445,38 @@ def main(argv: list[str] | None = None) -> int:
             PROJECT_ROOT,
             [sys.executable, str(Path(__file__).resolve()), *argv] if argv is not None else None,
         )
+        info_reader=lambda:[("Overlay",viewer_rows),*polling_sections(args.database,reader.session_date)]
+        indicator_bounds=load_indicator_session_bounds(args.database,reader.session_date)
+        baseline_reader=load_indicator_history_reader(args.database,reader.session_date)
+        health_reader=partial(read_health_status,
+                args.polling_health_directory or args.database.parent.parent / "polling_health" / str(reader.session_date),
+                journal=args.database,session_date=reader.session_date)
+        historical_sessions=None
+        if getattr(args,"enable_historical_date_selection",False):
+            if historical_reader is None or live_tail is not None or args.host!="127.0.0.1":
+                raise ValueError("Historical calendar requires completed historical loopback attachment")
+            from mb_market_data.overlay_historical_sessions import (
+                HistoricalSessionContext,HistoricalSessionSwitcher,finished_calendar,load_historical_context,
+            )
+            days,rejected=finished_calendar(data_root)
+            initial=HistoricalSessionContext(reader.session_date,controller,indicator_bounds,
+                info_reader,baseline_reader,health_reader,historical_refresh)
+            def load_date(day,symbol):
+                return load_historical_context(data_root,historical_reader.root,day,symbol,viewer_rows,
+                    enable_acquisition=getattr(args,"enable_historical_acquisition",False))
+            historical_sessions=HistoricalSessionSwitcher(initial,days,load_date)
+            controller=historical_sessions
+            info_reader=historical_sessions.information
+            baseline_reader=historical_sessions.baseline
+            health_reader=historical_sessions.health
+            if historical_refresh is not None:
+                historical_refresh=historical_sessions.refresh
+            print(f"Historical calendar: {len(days)} completed sessions, {len(rejected)} rejected/excluded.",flush=True)
         app = create_quote_dashboard(
             controller,
-            information_reader=lambda: [
-                ("Overlay", viewer_rows),
-                *polling_sections(args.database, reader.session_date),
-            ],
-            indicator_session_bounds=load_indicator_session_bounds(
-                args.database, reader.session_date,
-            ),
-            indicator_baseline_lookup=load_indicator_history_reader(
-                args.database, reader.session_date,
-            ),
+            information_reader=info_reader,
+            indicator_session_bounds=indicator_bounds,
+            indicator_baseline_lookup=baseline_reader,
             request_server_stop=request_viewer_stop,
             live_mode=live_tail is not None,
             live_refresh=live_refresh,
@@ -459,9 +486,8 @@ def main(argv: list[str] | None = None) -> int:
             ),
             operator_actions=operator_actions,
             historical_refresh=historical_refresh,
-            acquisition_health_reader=partial(read_health_status,
-                args.polling_health_directory or args.database.parent.parent / "polling_health" / str(reader.session_date),
-                journal=args.database, session_date=reader.session_date),
+            historical_sessions=historical_sessions,
+            acquisition_health_reader=health_reader,
         )
         server = LocalDashboardServer(
             app.server,

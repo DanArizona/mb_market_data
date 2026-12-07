@@ -1776,3 +1776,47 @@ h1 {
     display: none !important;
   }
 }
+
+
+/* Historical session calendar. The portal escapes the clipped activity panel. */
+.historical-date-controls { display:grid; gap:0.5rem; min-width:0; }
+.historical-date-controls > label { color:var(--muted); font-size:0.78rem; font-weight:750; }
+.historical-date-row { display:flex; gap:0.35rem; align-items:center; }
+.historical-date-row .control-button { padding:0.4rem 0.55rem; font-size:1.12rem; flex:0 0 auto; }
+.historical-date-picker { flex:1; min-width:0; }
+.historical-date-picker .SingleDatePicker,
+.historical-date-picker .SingleDatePickerInput,
+.historical-date-picker .DateInput { width:100%; }
+.historical-date-picker .SingleDatePickerInput,
+.historical-date-picker .DateInput,
+.historical-date-picker .DateInput_input {
+  background:var(--surface-raised); color:var(--ink); border-color:var(--line);
+  border-radius:0.4rem; box-sizing:border-box;
+}
+.historical-date-picker .DateInput_input { font-size:0.88rem; padding:0.45rem 0.6rem; }
+.historical-date-status { color:var(--muted); font-size:0.75rem; overflow-wrap:anywhere; }
+.SingleDatePicker_picker__portal { z-index:10000 !important; }
+/* React Dates portal can be mounted outside the themed dashboard. */
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .DayPicker,
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarMonth,
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarMonthGrid,
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .DayPickerNavigation_button {
+  background:#102136; color:#eef7ff; border-color:#20364b;
+}
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarMonth_caption,
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .DayPicker_weekHeader {
+  color:#eef7ff;
+}
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarDay__default {
+  background:#102136; color:#eef7ff; border-color:#20364b;
+}
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarDay__blocked_calendar,
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarDay__blocked_out_of_range {
+  background:#0b1828; color:#65788b; border-color:#20364b;
+}
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarDay__selected {
+  background:#34d6ad; color:#06101c; border-color:#34d6ad;
+}
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarDay__default:not(.CalendarDay__blocked_calendar):not(.CalendarDay__blocked_out_of_range):hover {
+  background:#24465d; color:#eef7ff;
+}

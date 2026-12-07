@@ -1013,6 +1013,7 @@ def create_quote_dashboard(
     live_mode: bool = False,
     live_symbol_selection_sink: Callable[[str], None] | None = None,
     historical_refresh: Callable[[], tuple[bool, str]] | None = None,
+    historical_sessions: Any | None = None,
     operator_actions: Any | None = None,
     synthetic_operator_demo: bool = False,
     indicator_session_bounds: tuple[datetime, datetime] | None = None,
@@ -1047,6 +1048,8 @@ def create_quote_dashboard(
         raise ValueError("OHLCV capture selection requires explicitly enabled Real Time")
     if historical_refresh is not None and live_mode:
         raise ValueError("Historical acquisition attachment is separate from Real Time")
+    if historical_sessions is not None and (live_mode or historical_sessions is not controller):
+        raise ValueError("Date selection requires the explicit Historical workspace controller")
     operator_enabled = operator_actions is not None
     if synthetic_operator_demo and not (live_mode and operator_enabled):
         raise ValueError("Synthetic operator labeling requires controlled Real Time")
@@ -1066,11 +1069,12 @@ def create_quote_dashboard(
                 baseline = indicator_baseline_lookup(overlay.symbol, overlay.session_date)
             except (OSError, ValueError, sqlite3.DatabaseError) as error:
                 baseline_error = str(error)
+        opens, closes = historical_sessions.current.bounds if historical_sessions is not None else (indicator_open,indicator_close)
         snapshot = (
             build_volume_indicator_snapshot(
                 overlay,
-                session_open=indicator_open,
-                session_close=indicator_close,
+                session_open=opens,
+                session_close=closes,
                 live_mode=live_mode,
                 evaluation_time_utc=datetime.now(timezone.utc) if live_mode else None,
                 baseline=baseline,
@@ -1086,6 +1090,21 @@ def create_quote_dashboard(
         title="MasterBot Market State",
         assets_folder=str(ASSETS_DIRECTORY),
     )
+    if historical_sessions is not None:
+        # Serialize local Dash updates while a dated context is replaced, so
+        # callbacks cannot mix the controller with another day's metadata.
+        from flask import g, request
+        @app.server.before_request
+        def lock_historical_workspace():
+            if request.path.endswith("/_dash-update-component"):
+                historical_sessions.lock.acquire()
+                g.mb_historical_lock=True
+
+        @app.server.teardown_request
+        def unlock_historical_workspace(_error):
+            if g.pop("mb_historical_lock",False):
+                historical_sessions.lock.release()
+
     app.index_string = """<!DOCTYPE html>
 <html lang="en">
   <head>
@@ -1105,7 +1124,7 @@ def create_quote_dashboard(
         current = controller.snapshot()
         session = [
             ("Current date (ET)", datetime.now(ET).date().isoformat()),
-            ("Loaded session date", str(view.session_date) if view.session_date else NOT_RECORDED),
+            ("Loaded session date", str(current.state.session_date) if current.state.session_date else NOT_RECORDED),
             ("Mode", "Real Time" if live_mode else "Historical / replay"),
             ("Status", ("Operator controls enabled" if operator_enabled else "Committed read-only")
              if live_mode else current.status.value),
@@ -1153,6 +1172,8 @@ def create_quote_dashboard(
         return groups
 
     initial_information = information_sections()
+    if historical_sessions is not None:
+        from mb_market_data.overlay_historical_sessions import disabled_days as historical_disabled_days
 
     app.layout = html.Main(
         [
@@ -1184,6 +1205,8 @@ def create_quote_dashboard(
                     dcc.Interval(id="operator-receipt-tick", interval=3_000),
                 ] if operator_enabled else []
             ),
+            *([dcc.Store(id="historical-session-key",data=historical_sessions.key)]
+              if historical_sessions is not None else []),
             dcc.Store(
                 id="rendered-event-count",
                 data=replay.applied_event_count,
@@ -1286,6 +1309,7 @@ def create_quote_dashboard(
                                             else "No session"
                                         ),
                                         className="session-date",
+                                        **({"id":"historical-loaded-date"} if historical_sessions is not None else {}),
                                     ),
                                     html.Div(
                                         f"State as of {view.as_of_et_text}",
@@ -1397,6 +1421,32 @@ def create_quote_dashboard(
             html.Section(
                 [
                     html.H2("Time Controls", className="side-section-title"),
+                    *([
+                        html.Div([
+                            html.Label("Historical session date",htmlFor="historical-date-picker"),
+                            html.Div([
+                                html.Button("‹",id="historical-date-prev",className="control-button",
+                                            title="Previous available session",
+                                            disabled=historical_sessions.adjacent(-1) is None),
+                                dcc.DatePickerSingle(id="historical-date-picker",
+                                    date=str(historical_sessions.current.day),
+                                    min_date_allowed=historical_sessions.days[0],
+                                    max_date_allowed=historical_sessions.days[-1],
+                                    disabled_days=historical_disabled_days(historical_sessions.days),
+                                    initial_visible_month=str(historical_sessions.current.day),
+                                    display_format="YYYY-MM-DD",month_format="MMMM YYYY",
+                                    with_portal=True,clearable=False,stay_open_on_select=False,
+                                    first_day_of_week=1,className="historical-date-picker"),
+                                html.Button("›",id="historical-date-next",className="control-button",
+                                            title="Next available session",
+                                            disabled=historical_sessions.adjacent(1) is None),
+                            ],className="historical-date-row"),
+                            dcc.Loading(html.Div(
+                                f"{len(historical_sessions.days)} available completed sessions",
+                                id="historical-date-status",className="historical-date-status",
+                                role="status"),type="circle"),
+                        ],className="historical-date-controls")
+                    ] if historical_sessions is not None else []),
                     html.Div(
                         [
                             html.Button(
@@ -1773,10 +1823,40 @@ def create_quote_dashboard(
         **{"data-panels-retracted": "false"},
     )
 
+    if historical_sessions is not None:
+        @app.callback(
+            Output("historical-date-picker","date"),
+            Output("historical-date-prev","disabled"),
+            Output("historical-date-next","disabled"),
+            Output("historical-date-status","children"),
+            Output("historical-loaded-date","children"),
+            Output("historical-session-key","data"),
+            Input("historical-date-picker","date"),
+            Input("historical-date-prev","n_clicks"),
+            Input("historical-date-next","n_clicks"),
+            prevent_initial_call=True,
+        )
+        def change_historical_date(value,_prev,_next):
+            trigger=ctx.triggered_id
+            if trigger=="historical-date-prev":
+                value=historical_sessions.adjacent(-1)
+            elif trigger=="historical-date-next":
+                value=historical_sessions.adjacent(1)
+            try:
+                changed,detail=historical_sessions.switch(value)
+            except Exception as error:
+                changed=False
+                detail=f"Date load unavailable ({type(error).__name__}: {error}); previous session retained."
+            day=str(historical_sessions.current.day)
+            return (day,historical_sessions.adjacent(-1) is None,
+                    historical_sessions.adjacent(1) is None,detail,day,
+                    historical_sessions.key if changed else no_update)
+
     if acquisition_health_reader:
         @app.callback(Output("acquisition-health-panel", "children"),
-                      Input("acquisition-health-tick", "n_intervals"))
-        def update_acquisition_health(_ticks: int) -> list[Any]:
+                      Input("acquisition-health-tick", "n_intervals"),
+                      *([Input("historical-session-key","data")] if historical_sessions is not None else []))
+        def update_acquisition_health(_ticks: int, *_session) -> list[Any]:
             return _acquisition_health_panel(html, acquisition_health_reader())
 
     if historical_refresh is not None:
@@ -2180,8 +2260,9 @@ def create_quote_dashboard(
             *[Output(f"membership-{tier}-grid", "rowData") for tier in TIERS],
             *[Output(f"membership-{tier}-count", "children") for tier in TIERS],
             Input("rendered-event-count", "data"),
+            *([Input("historical-session-key","data")] if historical_sessions is not None else []),
         )
-        def update_membership_lists(_event_count: int) -> tuple[Any, ...]:
+        def update_membership_lists(_event_count: int,*_session) -> tuple[Any, ...]:
             replay_view = build_quote_dashboard_view(controller.snapshot().state)
             records = membership_tier_records(replay_view)
             return (
@@ -2209,6 +2290,7 @@ def create_quote_dashboard(
                 Input("operator-follow-request", "data"),
             ] if operator_enabled else []
         ),
+        *([Input("historical-session-key","data")] if historical_sessions is not None else []),
         State("membership-search-symbol", "value"),
         State("observation-overlay-symbol", "value"),
         prevent_initial_call=True,
@@ -2226,10 +2308,19 @@ def create_quote_dashboard(
         selection_input_end = count + 4
         proposed_drag = args[selection_input_end] if operator_enabled else None
         follow_request = args[selection_input_end + 1] if operator_enabled else None
-        search_text = args[selection_input_end + (2 if operator_enabled else 0)]
-        find_text = args[selection_input_end + (3 if operator_enabled else 1)]
+        search_text,find_text = args[-2:]
         no_scroll = (no_update,) * count
         output_count = count * 2 + 6
+
+        if trigger=="historical-session-key":
+            snapshot=controller.snapshot()
+            symbol=snapshot.observation_overlay.symbol
+            records=membership_tier_records(build_quote_dashboard_view(snapshot.state))
+            _,tier=_membership_search_tier(records,symbol)
+            message=(f"{symbol} selected for {snapshot.state.session_date}."
+                     if tier is not None else f"{symbol} retained from this day's earlier membership.")
+            return (symbol,*({"ids":[symbol]} if current==tier else [] for current in TIERS),
+                    message,*no_scroll,symbol,symbol,symbol,message)
 
         following = trigger == "operator-follow-request"
         if operator_enabled and trigger in {
@@ -2353,9 +2444,13 @@ def create_quote_dashboard(
         Output("membership-symbol-inspector", "children"),
         Input("membership-selected-symbol", "data"),
         Input("live-refresh-count" if live_mode else "rendered-event-count", "data"),
+        *([Input("historical-session-key","data")] if historical_sessions is not None else []),
     )
-    def update_membership_inspector(symbol: str | None, _event_count: int) -> Any:
-        replay_view = build_quote_dashboard_view(controller.snapshot().state)
+    def update_membership_inspector(symbol: str | None, _event_count: int,*_session) -> Any:
+        current=controller.snapshot()
+        if historical_sessions is not None and ctx.triggered_id=="historical-session-key":
+            symbol=current.observation_overlay.symbol
+        replay_view = build_quote_dashboard_view(current.state)
         return _membership_inspector(
             html, replay_view, symbol, live_mode=live_mode,
             operator_enabled=operator_enabled,
@@ -2413,11 +2508,14 @@ def create_quote_dashboard(
         Input("information-refresh-tick", "n_intervals"),
         Input("activity-section", "data"),
         Input("chart-symbol-current", "children"),
+        *([Input("historical-session-key","data")] if historical_sessions is not None else []),
         prevent_initial_call=True,
     )
-    def refresh_information(_ticks: int, selected: str, symbol: str) -> tuple[Any, Any, Any]:
-        if selected != "information":
+    def refresh_information(_ticks: int, selected: str, symbol: str,*_session) -> tuple[Any, Any, Any]:
+        if selected != "information" and ctx.triggered_id!="historical-session-key":
             return no_update, no_update, no_update
+        if historical_sessions is not None:
+            symbol=controller.snapshot().observation_overlay.symbol
         sections = information_sections()
         copy_sections = [(sections[0][0], [("Chart symbol", symbol or "None loaded"), *sections[0][1]]), *sections[1:]]
         return information_rows(sections[0][1]), information_children(sections[1:]), copy_information(copy_sections)
@@ -2458,6 +2556,7 @@ def create_quote_dashboard(
             ),
             Input("membership-selected-symbol", "data"),
             Input("indicator-rolling-seconds", "value"),
+            *([Input("historical-session-key","data")] if historical_sessions is not None else []),
             *([Input("historical-refresh-count", "data")] if historical_refresh is not None else []),
         )
         def update_volume_indicators(
@@ -2484,6 +2583,7 @@ def create_quote_dashboard(
             Input("observation-overlay-reset-reference", "n_clicks"),
             Input("observation-overlay-chart", "clickData"),
             Input("membership-selected-symbol", "data"),
+            *([Input("historical-session-key","data")] if historical_sessions is not None else []),
             State("observation-overlay-reference-mode", "data"),
             State("observation-overlay-chart", "figure"),
             State("observation-overlay-candle-field", "value"),
@@ -2494,11 +2594,12 @@ def create_quote_dashboard(
             _reset_clicks: int | None,
             click_data: Mapping[str, Any] | None,
             _selected_symbol: str | None,
-            choosing: bool,
-            figure_data: Mapping[str, Any] | None,
-            candle_field: str,
+            *session_and_state: Any,
         ) -> tuple[Any, bool, str]:
+            choosing,figure_data,candle_field=session_and_state[-3:]
             trigger = ctx.triggered_id
+            if trigger=="historical-session-key":
+                return None,False,"Set 0% reference"
             if trigger == "membership-selected-symbol":
                 current_overlay = controller.snapshot().observation_overlay
                 if (
@@ -2551,6 +2652,7 @@ def create_quote_dashboard(
             Input("observation-overlay-reference", "data"),
             Input("observation-overlay-chart", "relayoutData"),
             Input("membership-selected-symbol", "data"),
+            *([Input("historical-session-key","data")] if historical_sessions is not None else []),
             *([Input("historical-refresh-count", "data")] if historical_refresh is not None else []),
             State("theme-preference", "data"),
             State("observation-overlay-viewport", "data"),
@@ -2613,7 +2715,9 @@ def create_quote_dashboard(
                 relayout_data={
                     key: value
                     for key, value in (relayout_data or {}).items()
-                    if key.startswith("yaxis")
+                    if key.startswith("yaxis") and "historical-session-key.data" not in triggered
+                    and (historical_sessions is None or not isinstance(stored_viewport,Mapping)
+                         or stored_viewport.get("session_date")==str(overlay.session_date))
                 },
                 viewport=viewport,
             )
@@ -2690,6 +2794,7 @@ def create_quote_dashboard(
         Input("replay-tick", "n_intervals"),
         Input("replay-speed", "value"),
         *([Input("live-refresh-count", "data")] if live_mode else []),
+        *([Input("historical-session-key","data")] if historical_sessions is not None else []),
         State("rendered-event-count", "data"),
         State("replay-seek-time", "value"),
     )
@@ -2702,10 +2807,7 @@ def create_quote_dashboard(
         speed: float,
         *tail_and_state: Any,
     ) -> tuple[Any, ...]:
-        if live_mode:
-            _last_live_event_count, rendered_event_count, seek_time = tail_and_state
-        else:
-            rendered_event_count, seek_time = tail_and_state
+        rendered_event_count,seek_time=tail_and_state[-2:]
         trigger = ctx.triggered_id
         if live_mode:
             updated = controller.snapshot()
@@ -2750,7 +2852,8 @@ def create_quote_dashboard(
             error_values[4] = seek_error
             error_values[5] = "replay-status status-error"
             control_values = tuple(error_values)
-        state_changed = updated.applied_event_count != rendered_event_count
+        state_changed = (trigger=="historical-session-key" or
+                         updated.applied_event_count != rendered_event_count)
         if state_changed:
             updated_view = build_quote_dashboard_view(updated.state)
             state_values: tuple[Any, ...] = (
