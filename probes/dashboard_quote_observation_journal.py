@@ -124,6 +124,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--historical-evidence-root",type=Path,
         help="Read-only dated one-minute experiment bundles and shared Nasdaq archive; completed historical journals only")
+    parser.add_argument("--stored-indicator-series",type=Path,action="append",default=[],
+        help="Explicit completed offline indicator database (repeat for quote and candle); Historical only")
     parser.add_argument("--enable-historical-date-selection",action="store_true",
         help="Experimental calendar over validated completed historical sessions; loopback only")
     parser.add_argument("--enable-historical-acquisition",action="store_true",
@@ -180,6 +182,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         or args.host!="127.0.0.1"
     ):
         parser.error("Historical acquisition requires explicit historical evidence and exact loopback")
+    if args.stored_indicator_series and (args.real_time_data_root is not None
+            or args.enable_historical_acquisition or not (args.overlay_symbol or args.observation_overlay_cache)
+            or args.host != "127.0.0.1"):
+        parser.error("Completed stored indicator series require a read-only Historical Overlay on exact loopback")
     if args.nasdaq_halts_json and not args.observation_overlay_cache:
         parser.error("--nasdaq-halts-json requires --observation-overlay-cache")
     if args.nasdaq_daily_events_json and not (
@@ -448,6 +454,13 @@ def main(argv: list[str] | None = None) -> int:
         info_reader=lambda:[("Overlay",viewer_rows),*polling_sections(args.database,reader.session_date)]
         indicator_bounds=load_indicator_session_bounds(args.database,reader.session_date)
         baseline_reader=load_indicator_history_reader(args.database,reader.session_date)
+        stored_catalog=None
+        if getattr(args,"stored_indicator_series",None):
+            from mb_market_data.overlay_stored_indicators import StoredIndicatorCatalog
+            stored_catalog=StoredIndicatorCatalog(args.stored_indicator_series,journal=args.database,
+                session_date=reader.session_date,bounds=indicator_bounds)
+            for description in stored_catalog.descriptions:
+                print("Stored indicators: "+description,flush=True)
         health_reader=partial(read_health_status,
                 args.polling_health_directory or args.database.parent.parent / "polling_health" / str(reader.session_date),
                 journal=args.database,session_date=reader.session_date)
@@ -477,6 +490,7 @@ def main(argv: list[str] | None = None) -> int:
             information_reader=info_reader,
             indicator_session_bounds=indicator_bounds,
             indicator_baseline_lookup=baseline_reader,
+            stored_indicator_catalog=stored_catalog,
             request_server_stop=request_viewer_stop,
             live_mode=live_tail is not None,
             live_refresh=live_refresh,

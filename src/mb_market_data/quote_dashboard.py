@@ -1023,6 +1023,7 @@ def create_quote_dashboard(
     synthetic_operator_demo: bool = False,
     indicator_session_bounds: tuple[datetime, datetime] | None = None,
     indicator_baseline_lookup: Callable[[str, date], PreparedBaseline | None] | None = None,
+    stored_indicator_catalog: Any | None = None,
     information_reader: Callable[[], Sections] | None = None,
 ) -> Any:
     """Create a local interactive dashboard for one replay controller."""
@@ -1045,6 +1046,8 @@ def create_quote_dashboard(
             "Dash dependencies are not installed. Run: " "python -m pip install -e ."
         ) from exc
 
+    if stored_indicator_catalog is not None and live_mode:
+        raise ValueError("Completed stored indicator attachment is Historical only")
     if live_mode and live_refresh is None:
         raise ValueError("Real Time dashboard requires a read-only committed event source")
     if operator_actions is not None and not live_mode:
@@ -1088,7 +1091,16 @@ def create_quote_dashboard(
             )
             if overlay is not None else None
         )
-        return volume_indicator_children(html, snapshot, live_mode=live_mode)
+        children = volume_indicator_children(html, snapshot, live_mode=live_mode)
+        if stored_indicator_catalog is not None:
+            from mb_market_data.overlay_stored_indicators import stored_indicator_summary
+            try:
+                children.append(stored_indicator_summary(html,stored_indicator_catalog,overlay,
+                                                        rolling_seconds=rolling_seconds))
+            except (OSError,ValueError,sqlite3.DatabaseError) as error:
+                children.append(html.P("Stored indicator attachment: "+str(error),
+                                       id="stored-indicator-context"))
+        return children
 
     app = Dash(
         __name__,

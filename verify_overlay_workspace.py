@@ -91,11 +91,12 @@ def main() -> int:
         "test_cumulative_candle_volume",
         "test_cumulative_candle_reference",
         "test_indicator_series_store",
+        "test_overlay_stored_indicators",
         "test_indicator_live_series",
     ]
     suite = unittest.defaultTestLoader.loadTestsFromNames(modules)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    expected_tests = 572
+    expected_tests = 578
     passed = result.wasSuccessful() and result.testsRun == expected_tests and not result.skipped
     report = {
         "result": "PASS" if passed else "FAIL",

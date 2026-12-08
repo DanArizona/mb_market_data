@@ -340,3 +340,44 @@ raw provider equivalence, or full polling coverage. No current-session
 acquisition, history preparation, quote storage changes, live persistence
 or production modifications. Four synthetic driver tests added (572 expected);
 execution pending. Actual saved-evidence build and independent rebuild next.
+
+## December 8 — completed offline reproducibility and Step 6A stored-series attachment
+
+MasterBot reported 572/572 tests PASS at `a4c0727` in 15.692 s.
+December 4 independent builds both PASS: 8,684 raw events plus 78
+boundaries, 25,986 symbol evaluations, 103,944 candidate points, 540
+stored, 103,404 suppressed (99.4805%), 3,346,432 bytes each. All 696
+numeric boundary comparisons match; logical event, point and generation
+digests match, generation SHA-256
+`56d66cb492e7d24d4e358f15c7c4827f01130dde7e02a66730d8f5aa5ba4be45`.
+First database `2026-12-04-20261208T170109-c4db8579.sqlite3`, second
+`2026-12-04-20261208T171520-46f64f9d.sqlite3`, under
+`output/indicator-candle-series-qa` in the indicator input QA checkout.
+Each symbol has 2 overnight points (one numeric), 59 regular-volume
+points, 60 regular-turnover points, 59 relative-volume points.
+Source journal/plan unchanged, no provider calls or source writes.
+Step 5D complete; logical reproducibility, not byte identity or live
+qualification. Operator agreed to advance Step 6 before Steps 5E–5F.
+
+Step 6A candidate: explicit optional completed offline candle and/or quote
+generation attachment on the Historical Overlay (repeat
+--stored-indicator-series once per file). Verify each generation's stored
+rows and exact dated schedule, physical source journal/plan hashes and
+path at attachment; reject duplicates, incomplete/live DBs, mismatched
+sources, and rolling-window mismatches. Read selected immutable series
+into a bounded LRU (12 series by default), retain evaluation time and
+data-through time, binary-search inclusive cutoffs, and return a strict
+predecessor for a window. Detect ordinary attached file replacement or
+modification; no automatic file discovery or cross-date substitution.
+Other calendar dates show no attached generation until explicitly
+launched with their matching evidence. Add opt-in separate stored-as-of
+diagnostic below existing calculated indicator snapshot on the Indicators
+tab, using actual displayed symbol/cursor; no changes to charts or
+default viewer behavior. Read-only Historical loopback only; historical
+acquisition attachment and live modes are excluded for this increment.
+No chart plotting/controls yet (Step 6B). Six new synthetic tests expected
+(578 total), execution and desktop verification pending. Completed offline
+quote generation for the same day is optional and not yet generated/
+confirmed for December 4; the existing live-pilot file is deliberately
+not a completed offline source. No collection, provider, production,
+or existing database modifications.
