@@ -290,3 +290,18 @@ Five synthetic tests added (568 expected), including exact point counts,
 as-of reads, source/quality/tier changes, independent rebuild, changed
 point detection and incomplete/existing-file safeguards. Not yet run.
 No existing database format or production/collection/provider changes.
+
+### December 8 — correct storage guard regression fixture
+
+MasterBot reported 567 passing and one failing test out of 568 at
+`cee0b2e` (15.680 s, no errors/skips/provider calls/production changes).
+The failure at test line 716 was the expectation that writer.finish()
+would reject completion after an earlier failed evaluation. The test
+helper evaluated 09:29 before invoking writer.append; the engine rejected
+that pre-watermark time, so the writer was never called or marked failed.
+Correct the fixture by capturing a valid opening snapshot, advancing
+the engine and writer to 09:35, then submitting the earlier snapshot
+directly to writer.append. Require the specific ordering rejection,
+failed writer state, refused seal, incomplete reader rejection and
+existing-file protection. No storage implementation changes; same 568
+tests expected, rerun pending. The previous checkpoint remains unqualified.

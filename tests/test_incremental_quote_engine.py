@@ -709,11 +709,19 @@ class TestIncrementalQuoteEngine(unittest.TestCase):
         engine,source,config = self.candle_series_fixture()
         with TemporaryDirectory() as folder:
             path = Path(folder)/"series.sqlite3"
+            earlier = engine.evaluate("AAA",at=OPEN)
+            t = at(9,35)
+            engine.apply(self.event(t,{"AAA":sample(t)}))
             with CandleSeriesWriter(path,config=config,commit_events=1) as writer:
-                self.append_candle_snapshot(writer,engine,OPEN,"open","membership")
-                with self.assertRaises(ValueError):
-                    self.append_candle_snapshot(writer,engine,at(9,29),"old")
-                with self.assertRaises(ValueError):
+                self.append_candle_snapshot(writer,engine,t,"current")
+                # A fresh evaluation before the engine watermark fails before
+                # append is entered; it cannot exercise the writer's guard.
+                # Submit a valid, previously captured snapshot directly.
+                with self.assertRaisesRegex(ValueError,"Invalid or out-of-order publication event"):
+                    writer.append(event_id="old",kind="membership",at=OPEN,
+                                  source_hash="fixture:old",snapshots=(earlier,))
+                self.assertTrue(writer.failed)
+                with self.assertRaisesRegex(ValueError,"writer is closed or failed"):
                     writer.finish()
             saved = path.read_bytes()
             with self.assertRaises(ValueError):
