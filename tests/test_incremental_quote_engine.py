@@ -561,6 +561,43 @@ class TestIncrementalQuoteEngine(unittest.TestCase):
         new_engine = self.engine(active_targets=VOLUME_TARGETS)
         self.assertIsNone(new_engine.evaluate("AAA").candle_source_id)
 
+    def test_saved_candle_probe_exact_boundary_and_numeric_coverage(self):
+        from inspect_incremental_candle_indicators import compare_candle_events
+        source = self.volume_source()
+        baseline = history_baseline("AAA")
+        events = [self.membership(),
+                  self.event(at(9,31), {"AAA":sample(at(9,31))})]
+        for shares in (2000,3000):
+            receipt, values, status = sample(at(9,35))
+            values["shares_outstanding"] = shares
+            events.append(self.event(at(9,35), {"AAA":(receipt,values,status)}))
+        # Both equal-time acquisitions must be visible at 09:35. The close
+        # must be included even when no event arrives there.
+        report = compare_candle_events(iter(events), day=DAY, bounds=BOUNDS,
+            lookup=lambda symbol,day:baseline, caches={"AAA":source.cache},
+            poll_seconds_by_run={}, checkpoint_minutes=5)
+        self.assertEqual(report["result"],"PASS")
+        self.assertEqual(report["compared_checkpoints_by_symbol"],{"AAA":42})
+        self.assertEqual(report["mismatches"],0)
+        self.assertEqual(report["quote_observations"],3)
+        self.assertEqual(report["final_comparisons"]["AAA"]["shares_outstanding"],3000)
+        self.assertEqual(report["final_comparisons"]["AAA"]["results"][REGULAR_VOLUME_TARGET]["value"],300)
+        self.assertTrue(all(report["numeric_comparisons_by_target"].values()))
+        self.assertFalse(report["persistence_tested"])
+
+    def test_saved_candle_probe_missing_history_is_not_numeric_pass(self):
+        from inspect_incremental_candle_indicators import compare_candle_events
+        source = self.volume_source()
+        events = [self.membership(),
+                  self.event(at(9,31), {"AAA":sample(at(9,31))})]
+        report = compare_candle_events(iter(events), day=DAY, bounds=BOUNDS,
+            lookup=lambda symbol,day:None, caches={"AAA":source.cache},
+            poll_seconds_by_run={}, checkpoint_minutes=35)
+        self.assertEqual(report["result"],"INCOMPLETE")
+        self.assertEqual(report["mismatches"],0)
+        self.assertEqual(report["targets_without_numeric_comparisons"],[RELATIVE_VOLUME_TARGET])
+        self.assertEqual(report["compared_checkpoints_by_symbol"],{"AAA":6})
+
     def normalization_fixture(self, *, live_mode=False, close=None, targets=INITIAL_TARGETS):
         # Normal-length synthetic schedule on the fixture date is intentional.
         close=close or at(16,0)

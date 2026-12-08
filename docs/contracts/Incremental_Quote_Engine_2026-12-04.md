@@ -226,3 +226,28 @@ unchanged persistence boundary. Expected offline count 561, not yet run.
 Next qualify against retained candle and journal evidence before designing
 durable multi-input event ordering and persistent-series integration.
 No production, provider, collection or existing storage changes.
+
+## December 8 — integrated calculation qualification and saved candle probe
+
+MasterBot reported 561/561 workspace tests PASS at `eef3b35` in 15.087 s,
+zero failures/errors/skips, no provider calls or production changes.
+Integrated #2–5 calculations and dependency reuse are synthetic-qualified.
+No live scheduling or new persistent targets have been enabled.
+
+The next candidate adds a read-only finished-session comparison probe:
+`probes/inspect_incremental_candle_indicators.py`. Reuse the exact inactive
+daily plan validation, read-only journal replay, and the existing historical
+Overlay source selection (retained one-minute aggregation, saved live five-minute
+cache, or shared native regular-session evidence; no splicing). Install retained
+candle and history references once for selected tracked symbols. Compare exact
+#2–5 results, volume primitives, share provenance, candle identity, median point
+and tier against the independent selected-symbol full-prefix adapter at inclusive
+five-minute boundaries, including the regular close. Missing numerical coverage
+for any target overall gives INCOMPLETE; mismatches give FAIL. Report per-symbol
+numeric and status counts and actual candle source/bounds/receipt. Native
+regular-only evidence cannot establish overnight volume. Retrospective evidence
+is not proof of actual live availability or equivalence of provider volume
+measurement bases. The December 4 partial journal is suitable for this
+calculation comparison but is not a full-session polling PASS. No journal or
+history writes, no provider requests, and no persistent-series qualification.
+Two synthetic probe tests added (563 expected); execution pending.
