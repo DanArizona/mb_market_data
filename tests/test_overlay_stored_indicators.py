@@ -257,6 +257,30 @@ class TestOverlayStoredIndicators(unittest.TestCase):
                                          indicator_session_bounds=dashboard.BOUNDS)
         self.assertNotIn("stored-indicator-plot.figure",default.callback_map)
 
+    def test_indicator_workspace_places_plot_beside_summary(self):
+        catalog = self.catalog(self.candle())
+        app = create_quote_dashboard(dashboard.make_controller(),
+                                     indicator_session_bounds=dashboard.BOUNDS,
+                                     stored_indicator_catalog=catalog)
+        client = app.server.test_client()
+        response = client.get("/_dash-layout")
+        self.addCleanup(response.close)
+        tree = response.get_json()
+        workspace = dashboard.find_component(tree,"indicator-workspace")
+        self.assertIn("indicator-workspace-with-plot",workspace["className"])
+        children = workspace["children"]
+        self.assertEqual(len(children),2)
+        self.assertEqual(children[0]["props"]["id"],"indicator-workspace-summary")
+        self.assertIsNotNone(dashboard.find_component(children[0],"indicator-summary-table"))
+        self.assertEqual(children[1]["props"]["id"],"stored-indicator-plot-panel")
+        self.assertFalse(dashboard.find_component(children[0],"stored-indicator-summary")["open"])
+        self.assertIsNotNone(dashboard.find_component(children[1],"stored-indicator-plot"))
+        stylesheet = client.get("/assets/indicators.css")
+        self.addCleanup(stylesheet.close)
+        self.assertEqual(stylesheet.status_code,200)
+        self.assertIn(b".indicator-workspace-with-plot",stylesheet.data)
+        self.assertIn(b"flex-wrap: wrap",stylesheet.data)
+
     def test_cli_explicit_historical_only_attachment(self):
         args = parse_args(["journal.sqlite3","--overlay-symbol","AAA",
                            "--stored-indicator-series","candle.sqlite3",

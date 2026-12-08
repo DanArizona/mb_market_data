@@ -378,6 +378,69 @@ class TestQuoteDashboard(unittest.TestCase):
         self.assertIn("activity-button-selected", updates["activity-find"]["className"])
         self.assertEqual(controller.snapshot().applied_event_count, before)
 
+    def test_find_tier_list_uses_effective_exclusive_roster(self) -> None:
+        controller = three_tier_controller(with_overlay=True)
+        controller.finish()
+        app = create_quote_dashboard(controller)
+        client = app.server.test_client()
+        key, callback = next((k,v) for k,v in app.callback_map.items()
+            if isinstance(v["output"],list)
+            and any(o.component_id=="find-membership-grid" and o.component_property=="rowData"
+                    for o in v["output"]))
+        records = {"uni":[{"symbol":"AAA","last_price":10}],
+                   "focus":[{"symbol":"BBB"}],"hot":[{"symbol":"CCC"}]}
+        def refresh(tier,selected="AAA",previous=None,selection=None):
+            values = {("find-membership-tier","value"):tier,
+                      ("membership-selected-symbol","data"):selected,
+                      ("find-membership-grid","rowData"):previous,
+                      ("find-membership-grid","selectedRows"):selection}
+            values.update({(f"membership-{t}-grid","rowData"):rows for t,rows in records.items()})
+            response = client.post("/_dash-update-component",json={
+                "output":key,
+                "outputs":[{"id":o.component_id,"property":o.component_property} for o in callback["output"]],
+                "changedPropIds":["find-membership-tier.value"],
+                "inputs":[dict(i,value=values.get((i["id"],i["property"]))) for i in callback["inputs"]],
+                "state":[dict(i,value=values.get((i["id"],i["property"]))) for i in callback["state"]],
+            })
+            self.addCleanup(response.close)
+            self.assertEqual(response.status_code,200)
+            return response.get_json()["response"]
+        self.assertEqual(refresh("uni")["find-membership-grid"]["rowData"],[{"symbol":"AAA"}])
+        hot = refresh("hot","CCC")
+        self.assertEqual(hot["find-membership-grid"]["rowData"],[{"symbol":"CCC"}])
+        self.assertEqual(hot["find-membership-grid"]["selectedRows"],{"ids":["CCC"]})
+        self.assertEqual(refresh("focus")["find-membership-grid"]["selectedRows"],[])
+        records["hot"] = []
+        self.assertEqual(refresh("hot")["find-membership-grid"]["rowData"],[])
+        self.assertEqual(refresh("hot")["find-membership-count"]["children"],"0 symbols")
+        self.assertEqual(controller.snapshot().observation_overlay.symbol,"AAA")
+        self.assertEqual(controller.snapshot().applied_event_count,1)
+
+    def test_find_ticker_click_uses_shared_selection_callback(self) -> None:
+        controller = three_tier_controller(with_overlay=True)
+        controller.finish()
+        app = create_quote_dashboard(controller)
+        client = app.server.test_client()
+        key, callback = next((k,v) for k,v in app.callback_map.items()
+            if isinstance(v["output"],list)
+            and any(o.component_id=="membership-selected-symbol" for o in v["output"]))
+        response = client.post("/_dash-update-component",json={
+            "output":key,
+            "outputs":[{"id":o.component_id,"property":o.component_property} for o in callback["output"]],
+            "changedPropIds":["find-membership-grid.cellClicked"],
+            "inputs":[dict(i,value={"rowId":"CCC","colId":"symbol"} if i["id"]=="find-membership-grid"
+                           else None) for i in callback["inputs"]],
+            "state":[dict(i,value=None) for i in callback["state"]],
+        })
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code,200)
+        updates = response.get_json()["response"]
+        self.assertEqual(updates["membership-selected-symbol"]["data"],"CCC")
+        self.assertEqual(updates["membership-hot-grid"]["selectedRows"],{"ids":["CCC"]})
+        self.assertEqual(updates["observation-overlay-symbol"]["value"],"CCC")
+        self.assertEqual(controller.snapshot().observation_overlay.symbol,"CCC")
+        self.assertEqual(controller.snapshot().applied_event_count,1)
+
     def test_find_side_panel_works_without_chart_evidence(self) -> None:
         controller = three_tier_controller()
         controller.finish()
@@ -1541,7 +1604,7 @@ class TestQuoteDashboard(unittest.TestCase):
         self.assertIn(b"replay-speed-dropdown", layout.data)
         self.assertIn(b"server-stop", layout.data)
         self.assertNotIn(b"observation-overlay-panel", layout.data)
-        self.assertEqual(len(app.callback_map), 11)
+        self.assertEqual(len(app.callback_map), 12)
         self.assertTrue(any(
             any(item["id"] == "information-refresh-tick" for item in callback["inputs"])
             for callback in app.callback_map.values()
@@ -1555,6 +1618,8 @@ class TestQuoteDashboard(unittest.TestCase):
         self.assertIn(b".replay-speed-dropdown .Select-control", stylesheet.data)
         self.assertIn(b".replay-speed-dropdown .Select-menu-outer", stylesheet.data)
         self.assertIn(b".replay-controls-live .seek-control > span", stylesheet.data)
+        self.assertIn(b".dashboard-shell.theme-light .topbar", stylesheet.data)
+        self.assertIn(b".dashboard-shell .replay-seek-input", stylesheet.data)
         self.assertIn(b".replay-controls-live .speed-control > span", stylesheet.data)
         self.assertIn(b".replay-controls-live .replay-speed-dropdown .Select-value-label", stylesheet.data)
         self.assertIn(b".Select-menu-outer .VirtualizedSelectFocusedOption", stylesheet.data)

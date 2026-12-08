@@ -241,4 +241,4 @@ def stored_indicator_summary(html,catalog,overlay,*,rolling_seconds):
         html.Table([html.Thead(html.Tr([html.Th(s) for s in
                     ("Indicator","Stored value","Quality","Published","Data through","Source / note")])),
                     html.Tbody(rows)],className="indicator-summary-table"),
-    ],id="stored-indicator-summary",open=True,className="indicator-source-details")
+    ],id="stored-indicator-summary",open=False,className="indicator-source-details")

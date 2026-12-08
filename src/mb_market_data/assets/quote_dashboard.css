@@ -1866,3 +1866,32 @@ body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .Calendar
 .replay-controls-live .replay-speed-dropdown .dash-dropdown:hover {
   border-color: var(--line);
 }
+
+/* The separate operator-demo stylesheet contains global header/input styles.
+   Override within this workspace so both themes retain readable controls. */
+.dashboard-shell.theme-light .topbar {
+  background: linear-gradient(110deg, #e1f2ee, var(--surface) 46%);
+  color: var(--ink);
+}
+.dashboard-shell .replay-seek-input {
+  background: var(--surface-raised);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+}
+.dashboard-shell .replay-seek-input::placeholder {
+  color: var(--muted);
+}
+.dashboard-shell .replay-seek-input:focus-visible {
+  outline: 2px solid var(--sea);
+  outline-offset: 1px;
+}
+.find-membership-browser {
+  border-top: 1px solid var(--line);
+  margin-top: 0.8rem;
+  padding-top: 0.8rem;
+  min-width: 0;
+}
+.find-tier-dropdown { margin-top: 0.35rem; }
+.find-membership-browser .membership-search-status { margin: 0.4rem 0; }
+.find-symbol-grid { cursor: pointer; }

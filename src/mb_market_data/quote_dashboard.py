@@ -141,12 +141,24 @@ def _overlay_channel_control(html: Any, dcc: Any, channel: str) -> Any:
     )
 
 
-def _find_controls(html: Any, dcc: Any, selected_symbol: str | None) -> Any:
+def _find_symbol_rows(records):
+    """Alphabetical ticker-only rows from the existing exclusive tier browser."""
+    return [{"symbol": s} for s in sorted({
+        row["symbol"] for row in (records or [])
+        if isinstance(row, dict) and isinstance(row.get("symbol"), str)
+    })]
+
+
+def _find_controls(html: Any, dcc: Any, dag: Any, selected_symbol: str | None,
+                   records: Mapping[str, list[dict[str, Any]]]) -> Any:
     """One mounted side-panel lookup sharing Membership's existing selection callback.
 
     Keep the original internal component IDs so existing chart selection,
     operator follow, and synchronization tests still exercise the same path.
     """
+    _, tier = _membership_search_tier(records, selected_symbol)
+    tier = tier or "uni"
+    rows = _find_symbol_rows(records[tier])
     return html.Div(
         [
             html.Label("Find symbol", htmlFor="observation-overlay-symbol"),
@@ -178,6 +190,34 @@ def _find_controls(html: Any, dcc: Any, selected_symbol: str | None) -> Any:
                 role="status",
                 className="membership-search-status",
             ),
+            html.Div([
+                html.Label("Membership tier", htmlFor="find-membership-tier"),
+                dcc.Dropdown(
+                    id="find-membership-tier",
+                    options=[{"label": label, "value": key} for key,label in
+                             (("uni","Uni only"),("focus","Focus only"),("hot","Hot"))],
+                    value=tier, clearable=False, searchable=False,
+                    className="replay-speed-dropdown find-tier-dropdown",
+                ),
+                html.Div(f"{len(rows):,} symbols",id="find-membership-count",
+                         className="membership-search-status"),
+                dag.AgGrid(
+                    id="find-membership-grid",
+                    className="ag-theme-quartz-dark market-grid find-symbol-grid",
+                    rowData=rows,
+                    columnDefs=[{"field":"symbol","headerName":"Symbol","flex":1,
+                                 "minWidth":85,"cellClass":"symbol-cell"}],
+                    defaultColDef={"sortable":True,"resizable":False,"filter":False},
+                    dashGridOptions={"rowSelection":"single","suppressRowClickSelection":True,
+                                     "animateRows":False,"rowHeight":28,
+                                     "getRowId":{"function":"params.data.symbol"}},
+                    selectedRows={"ids":[selected_symbol]} if any(
+                        r["symbol"]==selected_symbol for r in rows) else [],
+                    persistence=False,
+                    style={"height":"min(42vh, 440px)"},
+                ),
+                html.Small("Select a ticker to display it. Membership is unchanged."),
+            ],className="find-membership-browser"),
         ],
         className="overlay-session-control",
     )
@@ -1397,8 +1437,9 @@ def create_quote_dashboard(
                         [
                             html.H2("Find"),
                             _find_controls(
-                                html, dcc, replay.observation_overlay.symbol
+                                html, dcc, dag, replay.observation_overlay.symbol
                                 if replay.observation_overlay is not None else None,
+                                membership_tier_records(view),
                             ),
                         ],
                         id="sidebar-find",
@@ -1739,23 +1780,29 @@ def create_quote_dashboard(
                                 selected_className="dashboard-tab-selected",
                                 children=[
                                     html.Div([
-                                        html.Label("Indicator #1 rolling window (seconds)", htmlFor="indicator-rolling-seconds"),
-                                        dcc.RadioItems(
-                                            id="indicator-rolling-seconds",
-                                            options=[{"label": str(n), "value": n} for n in ROLLING_SECONDS_OPTIONS],
-                                            value=DEFAULT_ROLLING_SECONDS, inline=True,
-                                            labelStyle={"marginRight": "1rem"},
-                                        ),
-                                    ], className="indicator-panel"),
-                                    html.Section(
-                                        indicator_children(replay.observation_overlay),
-                                        id="indicators-panel",
-                                        className="indicator-panel",
-                                        **{"aria-label": "Volume indicators for the displayed chart symbol"},
-                                    ),
-                                    *([stored_plot_panel(html,dcc,stored_indicator_catalog,
-                                                         replay.observation_overlay)]
-                                      if stored_indicator_catalog is not None else []),
+                                        html.Div([
+                                            html.Div([
+                                                html.Label("Indicator #1 rolling window (seconds)", htmlFor="indicator-rolling-seconds"),
+                                                dcc.RadioItems(
+                                                    id="indicator-rolling-seconds",
+                                                    options=[{"label": str(n), "value": n} for n in ROLLING_SECONDS_OPTIONS],
+                                                    value=DEFAULT_ROLLING_SECONDS, inline=True,
+                                                    labelStyle={"marginRight": "1rem"},
+                                                ),
+                                            ], className="indicator-panel"),
+                                            html.Section(
+                                                indicator_children(replay.observation_overlay),
+                                                id="indicators-panel",
+                                                className="indicator-panel",
+                                                **{"aria-label": "Volume indicators for the displayed chart symbol"},
+                                            ),
+                                        ],id="indicator-workspace-summary",className="indicator-workspace-summary"),
+                                        *([stored_plot_panel(html,dcc,stored_indicator_catalog,
+                                                             replay.observation_overlay)]
+                                          if stored_indicator_catalog is not None else []),
+                                    ],id="indicator-workspace",
+                                      className=("indicator-workspace indicator-workspace-with-plot"
+                                                 if stored_indicator_catalog is not None else "indicator-workspace")),
                                 ],
                             ),
                             dcc.Tab(
@@ -2319,6 +2366,27 @@ def create_quote_dashboard(
             )
 
     @app.callback(
+        Output("find-membership-grid","rowData"),
+        Output("find-membership-grid","selectedRows"),
+        Output("find-membership-count","children"),
+        Input("find-membership-tier","value"),
+        *[Input(f"membership-{tier}-grid","rowData") for tier in TIERS],
+        Input("membership-selected-symbol","data"),
+        State("find-membership-grid","rowData"),
+        State("find-membership-grid","selectedRows"),
+    )
+    def update_find_membership(tier, *args):
+        # Reuse the effective-time roster already projected for Membership.
+        # Changes in prices alone do not replace the ticker list.
+        records = dict(zip(TIERS,args[:len(TIERS)]))
+        selected, previous_rows, previous_selection = args[-3:]
+        rows = _find_symbol_rows(records.get(tier,[])) if tier in TIERS else []
+        selection = {"ids":[selected]} if any(r["symbol"]==selected for r in rows) else []
+        return (no_update if rows==previous_rows else rows,
+                no_update if rows==previous_rows and selection==previous_selection else selection,
+                f"{len(rows):,} symbols")
+
+    @app.callback(
         Output("membership-selected-symbol", "data"),
         *[Output(f"membership-{tier}-grid", "selectedRows") for tier in TIERS],
         Output("membership-search-status", "children"),
@@ -2339,6 +2407,7 @@ def create_quote_dashboard(
             ] if operator_enabled else []
         ),
         *([Input("historical-session-key","data")] if historical_sessions is not None else []),
+        Input("find-membership-grid","cellClicked"),
         State("membership-search-symbol", "value"),
         State("observation-overlay-symbol", "value"),
         prevent_initial_call=True,
@@ -2356,7 +2425,7 @@ def create_quote_dashboard(
         selection_input_end = count + 4
         proposed_drag = args[selection_input_end] if operator_enabled else None
         follow_request = args[selection_input_end + 1] if operator_enabled else None
-        search_text,find_text = args[-2:]
+        find_click,search_text,find_text = args[-3:]
         no_scroll = (no_update,) * count
         output_count = count * 2 + 6
 
@@ -2379,6 +2448,12 @@ def create_quote_dashboard(
             from_grid = False
             if not raw:
                 return (no_update,) * output_count
+        elif trigger == "find-membership-grid":
+            raw = find_click.get("rowId") if isinstance(find_click,dict) else None
+            if raw is None:
+                return (no_update,) * output_count
+            # Same selection path as typed Find; scroll the primary tier grid.
+            from_grid = False
         elif trigger in {"membership-find-button", "membership-search-symbol"}:
             raw = search_text
             from_grid = False

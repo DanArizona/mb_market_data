@@ -412,3 +412,31 @@ isolation, quote percent units and real callback selection/seek. Desktop
 visual/playback verification is Step 6C. The same-day completed quote
 generation still needs creation for a full eight-indicator desktop trial.
 No provider calls, production or collector changes.
+
+## December 8 — Step 6B qualification and Step 6C desktop refinements
+
+MasterBot reported 582/582 tests PASS at `e80704b` in 16.181 s, no
+failures/errors/skips, provider calls or production changes. Operator
+marked the initial six candle-plot desktop checks complete and supplied
+annotated dark/light screenshots. The plot follows the saved series;
+three requested appearance/navigation refinements: the light theme
+header and seek input still use the dark operator-demo styles; add a
+tier-filtered scrollable Find list; move indicator values/status/time
+closer to their names with the selected plot alongside, rather than below.
+
+Candidate uses scoped theme overrides for the global header/input
+rules, the existing three exclusive membership browser tiers (Uni only,
+Focus only, Hot), a read-only ticker-only AG Grid refreshed from projected
+tier row data, and the existing shared symbol-selection callback. No new
+membership action, acquisition path, or provider client. Tier filtering
+alone never selects a different ticker. Reuse selection highlighting and
+avoid replacing the ticker list on unchanged roster; initial tier follows
+the displayed symbol when possible. Place existing indicator snapshot
+and rolling-window control in a compact left column, existing stored
+plot on the right, wrapping below on narrower available workspace.
+The temporary stored-series diagnostic starts collapsed for matched
+sessions and remains accessible; missing-date message stays visible.
+No plot mathematics, storage or price chart changes. Three additional
+tests (585 expected); offline and subsequent desktop confirmation pending.
+Step 6C remains open for these refinements and the matching completed
+quote-series attachment needed for the other four indicator plots.
