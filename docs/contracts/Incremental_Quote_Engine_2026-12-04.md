@@ -165,3 +165,29 @@ request coverage, corrections and identity/bounds rejection. Expected suite
 549; execution pending. Later connect these inputs and the cached share
 reference to the turnover definitions and the dated time-of-day median curve.
 Continuous all-symbol OHLCV acquisition and persistence remain separate.
+
+## December 8 — compiled cumulative history reference candidate
+
+MasterBot reported 549/549 offline workspace tests PASS in 15.296 s at
+`c93b0eb`, with no failures, errors, skips, provider calls or production
+changes. The cumulative candle input component is accepted against synthetic
+full-prefix comparisons; actual multi-symbol acquisition and persistence
+remain unqualified.
+
+Compile a matched dated PreparedBaseline into a direct index of the regular
+session's completed five-minute boundaries (42 or 78 for the demonstrated
+short and normal sessions), retaining the immutable baseline's identity,
+coverage and preparation provenance. Keep the existing full-day median
+adapter unchanged. Use the numerator's supported boundary for #5, including
+a stale acquisition tail; no interpolation, no replacement of missing or
+zero medians, and no assumption of a nonzero denominator at the open.
+Preserve existing per-boundary 30-session qualification and result statuses.
+Live evaluations additionally gate on the prepared timestamp; the caller
+still owns observed reference arrival order. Historical evaluations use
+the existing retrospective policy. Reject future numerator boundaries.
+Source replacement compiles a new immutable index. Six synthetic tests compare
+with the independent selected-symbol full-prefix adapter, including all
+normal/short-session boundaries, partial/zero/absent/incompatible history,
+preparation gates, stale numerators and replacement identity. Expected
+555 offline tests, execution pending. No live engine, acquisition, or
+persistence changes in this increment.
