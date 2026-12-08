@@ -1,7 +1,10 @@
 """Incremental state versus the existing full-prefix quote calculations."""
+from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
+import sqlite3
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -597,6 +600,144 @@ class TestIncrementalQuoteEngine(unittest.TestCase):
         self.assertEqual(report["mismatches"],0)
         self.assertEqual(report["targets_without_numeric_comparisons"],[RELATIVE_VOLUME_TARGET])
         self.assertEqual(report["compared_checkpoints_by_symbol"],{"AAA":6})
+
+    def candle_series_fixture(self):
+        from mb_market_data.indicator_candle_series import candle_configuration
+        engine, _ = self.candle_fixture()
+        source = self.volume_source()
+        engine.update_candle_volume("AAA",source.cache)
+        engine.update_history_reference("AAA",history_baseline("AAA"))
+        config = candle_configuration(session_date=DAY,session_open=OPEN,session_close=CLOSE,
+            symbols=("AAA",),source_identity={"fixture":"fixed"},
+            implementation_identity={"fixture":"v1"})
+        return engine,source,config
+
+    def append_candle_snapshot(self,writer,engine,at_,eid,kind="quote"):
+        return writer.append(event_id=eid,kind=kind,at=at_,source_hash="fixture:"+eid,
+                             snapshots=(engine.evaluate("AAA",at=at_),))
+
+    def test_change_only_candle_series_and_as_of_readback(self):
+        from mb_market_data.indicator_candle_series import CandleSeriesWriter, CandleSeriesReader, verify_candle_generation
+        engine,source,config = self.candle_series_fixture()
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"series.sqlite3"
+            with CandleSeriesWriter(path,config=config,commit_events=2) as writer:
+                self.assertEqual(self.append_candle_snapshot(writer,engine,OPEN,"open","membership"),4)
+                for second,shares,expected in ((0,1000,4),(1,1000,0),(2,2000,2)):
+                    t = at(9,35,second)
+                    receipt,values,status = sample(t)
+                    values["shares_outstanding"] = shares
+                    engine.apply(self.event(t,{"AAA":(receipt,values,status)}))
+                    self.assertEqual(self.append_candle_snapshot(writer,engine,t,f"q{second}"),expected)
+                self.assertEqual(self.append_candle_snapshot(writer,engine,at(9,40),"b40","boundary"),3)
+                self.assertEqual(self.append_candle_snapshot(writer,engine,at(9,45),"b45","boundary"),3)
+                summary = writer.finish()
+            self.assertEqual(summary["events"],6)
+            self.assertEqual(summary["evaluations"],6)
+            self.assertEqual(summary["points"],16)
+            self.assertEqual(summary["suppressed_points"],8)
+            self.assertEqual(verify_candle_generation(path),summary)
+            reader = CandleSeriesReader(path)
+            points = list(reader.iter_series("AAA",OVERNIGHT_TURNOVER_TARGET))
+            self.assertEqual([p.result.value for p in points],[None,20,10])
+            self.assertEqual(points[1].provenance["shares"]["value"],1000)
+            self.assertEqual(points[2].provenance["shares"]["value"],2000)
+            self.assertEqual(points[2].event_id,"q2")
+            self.assertEqual(reader.as_of("AAA",OVERNIGHT_TURNOVER_TARGET,at(9,44)),points[2])
+            self.assertEqual(list(reader.iter_series("AAA",OVERNIGHT_TURNOVER_TARGET,start=at(9,40))),[])
+            self.assertIsNone(reader.as_of("AAA",OVERNIGHT_TURNOVER_TARGET,at(9,29)))
+            last = reader.as_of("AAA",REGULAR_VOLUME_TARGET,at(9,45))
+            self.assertEqual(last.result.status,"partial")
+            self.assertEqual(last.result.through_utc,at(9,40))
+            self.assertEqual(last.result.value,300)
+
+    def test_change_only_candle_series_records_relevant_provenance_and_tier(self):
+        from mb_market_data.indicator_candle_series import CandleSeriesWriter, CandleSeriesReader
+        engine,source,config = self.candle_series_fixture()
+        t = at(9,35)
+        engine.apply(self.event(t,{"AAA":sample(t)}))
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"series.sqlite3"
+            with CandleSeriesWriter(path,config=config) as writer:
+                self.assertEqual(self.append_candle_snapshot(writer,engine,t,"q"),4)
+                # Numerically identical candles with a different source hash
+                # are a different input generation, and all four retain it.
+                engine.update_candle_volume("AAA",replace(source.cache,source_payload_sha256="b"*64),at=at(9,36))
+                self.assertEqual(self.append_candle_snapshot(writer,engine,at(9,36),"c","input"),4)
+                baseline = replace(history_baseline("AAA"),source_fingerprint="e"*64)
+                engine.update_history_reference("AAA",baseline,at=at(9,37))
+                self.assertEqual(self.append_candle_snapshot(writer,engine,at(9,37),"h","input"),1)
+                engine.apply(self.membership(1,when=at(9,38),focus=("AAA",)))
+                self.assertEqual(self.append_candle_snapshot(writer,engine,at(9,38),"m","membership"),4)
+                engine.update_candle_volume("AAA",None,at=at(9,39))
+                self.assertEqual(self.append_candle_snapshot(writer,engine,at(9,39),"missing","input"),4)
+                writer.finish()
+            reader = CandleSeriesReader(path)
+            relative = list(reader.iter_series("AAA",RELATIVE_VOLUME_TARGET))
+            self.assertEqual([p.event_id for p in relative],["q","c","h","m","missing"])
+            self.assertEqual(relative[1].result.value,relative[2].result.value)
+            self.assertEqual(relative[2].provenance["history"]["source_fingerprint"],"e"*64)
+            self.assertEqual(relative[3].tier,"focus")
+            self.assertIsNone(relative[4].result.value)
+            self.assertIsNone(relative[4].provenance["candle_source_id"])
+            self.assertEqual([p.event_id for p in reader.iter_series("AAA",REGULAR_VOLUME_TARGET)],
+                             ["q","c","m","missing"])
+
+    def test_candle_series_independent_rebuild_and_corruption_detection(self):
+        from mb_market_data.indicator_candle_series import CandleSeriesWriter, verify_candle_generation
+        engine,source,config = self.candle_series_fixture()
+        t = at(9,35)
+        engine.apply(self.event(t,{"AAA":sample(t)}))
+        snapshots = (engine.evaluate("AAA"),)
+        with TemporaryDirectory() as folder:
+            paths = [Path(folder)/f"{i}.sqlite3" for i in range(2)]
+            summaries = []
+            for index,path in enumerate(paths):
+                with CandleSeriesWriter(path,config=config,commit_events=index+1) as writer:
+                    writer.append(event_id="q",kind="quote",at=t,source_hash="same",snapshots=snapshots)
+                    summaries.append(writer.finish())
+            self.assertEqual(summaries[0],summaries[1])
+            with closing(sqlite3.connect(paths[1])) as db:
+                with db:
+                    db.execute("UPDATE points SET value=123 WHERE definition_id=?",(REGULAR_VOLUME_TARGET,))
+            with self.assertRaises(ValueError):
+                verify_candle_generation(paths[1])
+            self.assertEqual(verify_candle_generation(paths[0]),summaries[0])
+
+    def test_candle_series_incomplete_files_and_existing_file_protection(self):
+        from mb_market_data.indicator_candle_series import CandleSeriesWriter, CandleSeriesReader
+        engine,source,config = self.candle_series_fixture()
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"series.sqlite3"
+            with CandleSeriesWriter(path,config=config,commit_events=1) as writer:
+                self.append_candle_snapshot(writer,engine,OPEN,"open","membership")
+                with self.assertRaises(ValueError):
+                    self.append_candle_snapshot(writer,engine,at(9,29),"old")
+                with self.assertRaises(ValueError):
+                    writer.finish()
+            saved = path.read_bytes()
+            with self.assertRaises(ValueError):
+                CandleSeriesReader(path)
+            with self.assertRaises(FileExistsError):
+                CandleSeriesWriter(path,config=config)
+            self.assertEqual(path.read_bytes(),saved)
+
+    def test_candle_series_rejects_duplicate_event_or_invalid_snapshot(self):
+        from mb_market_data.indicator_candle_series import CandleSeriesWriter
+        engine,source,config = self.candle_series_fixture()
+        snapshot = engine.evaluate("AAA")
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"duplicate.sqlite3"
+            with CandleSeriesWriter(path,config=config) as writer:
+                writer.append(event_id="same",kind="membership",at=OPEN,
+                              source_hash="fixture",snapshots=(snapshot,))
+                with self.assertRaises(sqlite3.IntegrityError):
+                    writer.append(event_id="same",kind="membership",at=OPEN,
+                                  source_hash="fixture",snapshots=(snapshot,))
+            with CandleSeriesWriter(Path(folder)/"wrong.sqlite3",config=config) as writer:
+                with self.assertRaises(ValueError):
+                    writer.append(event_id="bad",kind="quote",at=at(9,35),
+                                  source_hash="fixture",snapshots=(snapshot,))
 
     def normalization_fixture(self, *, live_mode=False, close=None, targets=INITIAL_TARGETS):
         # Normal-length synthetic schedule on the fixture date is intentional.

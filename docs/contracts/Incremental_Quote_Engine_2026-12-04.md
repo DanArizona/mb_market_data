@@ -251,3 +251,42 @@ measurement bases. The December 4 partial journal is suitable for this
 calculation comparison but is not a full-session polling PASS. No journal or
 history writes, no provider requests, and no persistent-series qualification.
 Two synthetic probe tests added (563 expected); execution pending.
+
+## December 8 — saved candle numerical qualification and isolated change-series candidate
+
+MasterBot reported 563/563 offline tests PASS in 15.261 s at `e54479c`.
+The December 4 finished partial-session comparison passed: 8,684 events,
+68 membership revisions, 8,616 acquisitions, 499,141 observations. MSFT,
+INTC and NVDA each had 58 compared five-minute boundaries after admission;
+696 numeric #2–5 results, all ready, zero mismatches, no uncovered symbols
+or missing target numerical coverage. The three retained extended-hours
+historical one-minute acquisitions (aggregated to five minutes) each had
+108 bars, request midnight-to-16:00 ET, downloaded after the session.
+This qualifies agreement with the independent full-prefix calculation,
+not equality of native five-minute and aggregated minute measurement
+bases, full-day polling, or original live availability. No provider calls,
+journal writes, history writes or persistence tested.
+
+The operator accepted change-driven persistence for #2–5, preserving the
+existing quote-event stores. First isolated offline storage candidate:
+`indicator_candle_series.py`, separate MBCS application ID, schema v1,
+new-file-only generation, bounded transactions, BUILDING/SEALED/COMPLETE,
+read-only verification and logical digest of ordered event/point rows.
+The driver must provide canonical input batches, source/configuration identity
+and explicit evaluation time; equal-time events retain supplied order.
+Record every supplied evaluation batch (including zero-change batches) in
+the event ledger; only changed target records enter the point table. First
+evaluation of a symbol stores all four targets even if unavailable. Publish
+when the exact result (including status/reason/through time), tier, relevant
+candle identity/receipt, volume dependency, share value/validity, or matching
+historical-reference identity/point changes. Capture share acquisition ID
+and observation time at publication, but do not treat repeated same-value
+and same-validity confirmations as changes. Unchanged values are not
+invented at intermediate times. As-of reader supplies the predecessor for
+a chart window; it does not assert current freshness. Offline rebuild
+rather than in-place recovery; full saved replay driver, evidence manifest
+and live source ordering/recovery remain separate next increments.
+Five synthetic tests added (568 expected), including exact point counts,
+as-of reads, source/quality/tier changes, independent rebuild, changed
+point detection and incomplete/existing-file safeguards. Not yet run.
+No existing database format or production/collection/provider changes.
