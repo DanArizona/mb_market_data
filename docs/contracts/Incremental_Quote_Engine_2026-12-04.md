@@ -191,3 +191,38 @@ normal/short-session boundaries, partial/zero/absent/incompatible history,
 preparation gates, stale numerators and replacement identity. Expected
 555 offline tests, execution pending. No live engine, acquisition, or
 persistence changes in this increment.
+
+## December 8 — opt-in composition of continuous candle-based indicators
+
+MasterBot reported 555/555 tests PASS in 15.209 s at `ab75762`, with
+no failures, errors, skips, provider calls or production changes.
+
+Extend the existing incremental quote engine with four explicitly opt-in
+calculation targets: overnight turnover (#2), regular-session reported
+candle volume (#3), regular-session turnover (#4) and matched cumulative
+relative volume (#5). Preserve INITIAL_TARGETS and the current persistent
+configuration allowlist. The existing five-target worker and store do
+not acquire or persist the new targets. New candle source installation,
+replacement and invalidation are explicit causal inputs; live installation
+cannot precede the recorded receipt. Historical installation may model
+completion using a retained dataset. Both candle and reference updates
+advance the input watermark, never backdate later evidence, and retain
+per-symbol state through demotion/readmission. No source discovery or
+scheduling is added. Compute the two volume primitives once per aligned
+boundary for a fixed source and receipt visibility. Reuse the latest
+turnover result when volume result, numeric share count and validity
+reason are unchanged; same-valued quote updates retain new reference
+provenance without recomputing turnover. Relative evaluation similarly
+reuses the latest result for the same volume and reference visibility;
+replacement or invalidation clears the corresponding cache. Preserve
+source and reference identities, quality and through times. This is a
+small explicit dependency cache, not a general graph scheduler or a
+change-only persistence policy.
+
+Six additional synthetic tests cover full-prefix parity, corrections,
+dependency reuse, target selection, history replacement, live receipt and
+preparation gates, causal order, symbol/membership isolation and the
+unchanged persistence boundary. Expected offline count 561, not yet run.
+Next qualify against retained candle and journal evidence before designing
+durable multi-input event ordering and persistent-series integration.
+No production, provider, collection or existing storage changes.

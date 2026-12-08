@@ -1,4 +1,4 @@
-"""Offline-first incremental state for the quote-based indicators.
+"""Offline-first incremental state for quote and opt-in candle-based indicators.
 
 Consume complete schema-v2 replay events in their causal order. Retain one
 symbol's bounded receipt window and coherent price evidence, rather than an
@@ -16,10 +16,16 @@ from typing import Mapping
 from .indicator_core import (
     IndicatorResult, ROLLING_QUOTE_COUNTER_VOLUME, ROLLING_QUOTE_DAILY_CANDLE_RATIO, SESSION_PRICE_RANGE,
     SESSION_POSITIVE_RANGE, SESSION_NEGATIVE_RANGE, valid_share_count,
+    OVERNIGHT_SHARE_TURNOVER, REGULAR_SESSION_VOLUME, REGULAR_SESSION_TURNOVER,
+    RELATIVE_REGULAR_SESSION_VOLUME, calculate_overnight_share_turnover,
+    calculate_regular_session_turnover,
 )
-from .observation_overlay import ET, MembershipBand, OverlayQuotePoint
+from .observation_overlay import ET, OHLCV_INTERVAL, MembershipBand, OverlayQuotePoint, ObservationOverlayOHLCVCache
 from .history_stats import PreparedBaseline, BaselinePoint
-from .indicator_history_reference import DailyCandleReference, baseline_matches, daily_candle_reference
+from .indicator_candle_volume import CandleVolumeInputs, CumulativeCandleVolume
+from .indicator_history_reference import (
+    DailyCandleReference, CumulativeCandleReference, baseline_matches, daily_candle_reference,
+)
 from .price_range_indicators import (
     PriceRangeSnapshot, _assemble_range, price_range_evidence, price_range_from_evidence,
 )
@@ -35,6 +41,15 @@ NORMALIZED_TARGET = ROLLING_QUOTE_DAILY_CANDLE_RATIO.definition_id
 PRICE_TARGETS = (SESSION_PRICE_RANGE.definition_id, SESSION_POSITIVE_RANGE.definition_id,
                  SESSION_NEGATIVE_RANGE.definition_id)
 INITIAL_TARGETS = (RAW_TARGET, NORMALIZED_TARGET, *PRICE_TARGETS)
+# INITIAL_TARGETS remains the accepted persistence contract. These additional
+# targets are opt-in calculation targets until source-event storage is extended.
+OVERNIGHT_TURNOVER_TARGET = OVERNIGHT_SHARE_TURNOVER.definition_id
+REGULAR_VOLUME_TARGET = REGULAR_SESSION_VOLUME.definition_id
+REGULAR_TURNOVER_TARGET = REGULAR_SESSION_TURNOVER.definition_id
+RELATIVE_VOLUME_TARGET = RELATIVE_REGULAR_SESSION_VOLUME.definition_id
+VOLUME_TARGETS = (OVERNIGHT_TURNOVER_TARGET, REGULAR_VOLUME_TARGET,
+                  REGULAR_TURNOVER_TARGET, RELATIVE_VOLUME_TARGET)
+SUPPORTED_TARGETS = (*INITIAL_TARGETS, *VOLUME_TARGETS)
 EMPTY_REFERENCE = daily_candle_reference(accepted_baseline=None, requested_baseline=None)
 MAX_WINDOW = timedelta(seconds=max(ROLLING_SECONDS_OPTIONS))
 
@@ -80,6 +95,11 @@ class QuoteEngineSnapshot:
     rolling_daily_point: BaselinePoint | None = None
     history_reference: DailyCandleReference | None = None
     shares_reference: SharesOutstandingReference = EMPTY_SHARES_REFERENCE
+    candle_inputs: CandleVolumeInputs | None = None
+    candle_source_id: str | None = None
+    candle_received_at_utc: datetime | None = None
+    cumulative_history_point: BaselinePoint | None = None
+    cumulative_history_reference: CumulativeCandleReference | None = None
 
 
 class _SymbolState:
@@ -93,6 +113,36 @@ class _SymbolState:
         self.observed_outcomes = 0
         self.history_reference = EMPTY_REFERENCE
         self.shares_reference = EMPTY_SHARES_REFERENCE
+        self.candle_volume = None
+        self.cumulative_reference = None
+        self._volume_boundary = None
+        self._volume_inputs = None
+        self._volume_results = {}
+
+    def install_candle_volume(self, volume):
+        self.candle_volume = volume
+        self._volume_boundary = None
+        self._volume_inputs = None
+        self._volume_results.clear()
+
+    def candle_inputs_at(self, instant, *, live_mode):
+        # All bar-derived values/quality are constant between aligned
+        # boundaries for a fixed source. Receipt visibility is separate.
+        source = self.candle_volume
+        visible = not live_mode or source.received is None or source.received <= instant
+        key = ((instant - source.midnight) // OHLCV_INTERVAL, visible)
+        if key != self._volume_boundary:
+            self._volume_inputs = source.evaluate(at=instant, live_mode=live_mode)
+            self._volume_boundary = key
+        return self._volume_inputs
+
+    def memoized_volume_result(self, target, key, calculate):
+        """Keep just the last dependency tuple and result per active target."""
+        cached = self._volume_results.get(target)
+        if cached is None or cached[0] != key:
+            cached = (key, calculate())
+            self._volume_results[target] = cached
+        return cached[1]
 
     def _insert(self, sample):
         # Acquisition completion order is not necessarily receipt order.
@@ -204,19 +254,22 @@ class IncrementalQuoteEngine:
         if type(rolling_seconds) is not int or rolling_seconds not in ROLLING_SECONDS_OPTIONS:
             raise ValueError("Unsupported rolling quote volume window")
         targets = tuple(active_targets)
-        if not targets or len(set(targets))!=len(targets) or any(t not in INITIAL_TARGETS for t in targets):
-            raise ValueError("Select distinct supported quote-indicator targets")
+        if not targets or len(set(targets))!=len(targets) or any(t not in SUPPORTED_TARGETS for t in targets):
+            raise ValueError("Select distinct supported indicator targets")
         self.active_targets = targets
         self.rolling_seconds = rolling_seconds
         self.live_mode = bool(live_mode)
         self._counter_enabled = RAW_TARGET in targets or NORMALIZED_TARGET in targets
         self._normalization_enabled = NORMALIZED_TARGET in targets
         self._price_enabled = any(t in PRICE_TARGETS for t in targets)
+        self._volume_enabled = any(t in VOLUME_TARGETS for t in targets)
+        self._relative_enabled = RELATIVE_VOLUME_TARGET in targets
         self._poll_seconds = dict(poll_seconds_by_run or {})
         self._states: dict[str,_SymbolState] = {}
         self._tiers: dict[str,MembershipBand] = {}
         self._last_key = None
         self._history_watermark = None
+        self._candle_watermark = None
         self._revision = -1
 
     def register_poll_cadence(self, mapping):
@@ -233,7 +286,7 @@ class IncrementalQuoteEngine:
     @property
     def watermark(self):
         return max((t for t in (self._last_key[0] if self._last_key is not None else None,
-                               self._history_watermark) if t is not None), default=None)
+                               self._history_watermark, self._candle_watermark) if t is not None), default=None)
 
     @property
     def active_symbols(self):
@@ -251,7 +304,7 @@ class IncrementalQuoteEngine:
         instant = _utc(event.available_at_utc)
         if (instant.astimezone(ET).date()!=self.session_date
                 or (self._last_key is not None and key<=self._last_key)
-                or (self._history_watermark is not None and instant<self._history_watermark)):
+                or (self.watermark is not None and instant<self.watermark)):
             raise ValueError("Event session or causal order invalid; rebuild for replay")
         if isinstance(event,MembershipRevisionEvent):
             revision = event.revision
@@ -296,6 +349,31 @@ class IncrementalQuoteEngine:
         self._last_key = key
         return affected
 
+    def update_candle_volume(self, symbol, cache: ObservationOverlayOHLCVCache | None, *, at=None):
+        """Install or invalidate a complete selected source, never merge snapshots.
+
+        Live callers supply an actual observation boundary no earlier than
+        the source receipt. Historical callers may install retained evidence
+        retrospectively; interval completion still controls candle visibility.
+        Source selection and event scheduling remain outside this engine.
+        """
+        if not self._volume_enabled:
+            raise ValueError("No candle-volume target is active")
+        instant = _utc(at if at is not None else self.watermark)
+        if (instant.astimezone(ET).date() != self.session_date
+                or (self.watermark is not None and instant < self.watermark)):
+            raise ValueError("Candle update precedes applied evidence or belongs to another session")
+        state = self._states[symbol]
+        volume = CumulativeCandleVolume.from_cache(
+            symbol=symbol, session_date=self.session_date,
+            session_open=self.opening, session_close=self.closing, cache=cache,
+        )
+        if self.live_mode and volume.received is not None and volume.received > instant:
+            raise ValueError("Cannot install live candle evidence before its receipt")
+        state.install_candle_volume(volume)
+        self._candle_watermark = instant
+        return volume
+
     def update_history_reference(self, symbol, baseline: PreparedBaseline | None, *, at=None, error=None):
         """Install an explicitly read reference, not a lookup on each quote.
 
@@ -304,23 +382,34 @@ class IncrementalQuoteEngine:
         Historical mode models prior-session references retrospectively;
         live mode additionally requires the recorded preparation timestamp.
         """
-        if not self._normalization_enabled:
-            raise ValueError("Normalized rolling target is not active")
+        if not (self._normalization_enabled or self._relative_enabled):
+            raise ValueError("No historical normalization target is active")
         instant = _utc(at if at is not None else self.watermark)
         if (instant.astimezone(ET).date()!=self.session_date
                 or (self.watermark is not None and instant<self.watermark)):
             raise ValueError("History update precedes applied evidence or belongs to another session")
         state = self._states[symbol]
-        accepted = baseline if baseline is not None and baseline_matches(
-            baseline,symbol=symbol,session_date=self.session_date,bounds=(self.opening,self.closing),
-        ) else None
-        reference = daily_candle_reference(accepted_baseline=accepted,requested_baseline=baseline,
-                                            baseline_error=error)
-        if reference.prepared_at_utc is not None:
-            _utc(reference.prepared_at_utc)
-        state.history_reference = reference
+        reference = cumulative = None
+        if self._normalization_enabled:
+            accepted = baseline if baseline is not None and baseline_matches(
+                baseline,symbol=symbol,session_date=self.session_date,bounds=(self.opening,self.closing),
+            ) else None
+            reference = daily_candle_reference(accepted_baseline=accepted,requested_baseline=baseline,
+                                                baseline_error=error)
+            if reference.prepared_at_utc is not None:
+                _utc(reference.prepared_at_utc)
+        if self._relative_enabled:
+            cumulative = CumulativeCandleReference.from_baseline(
+                symbol=symbol, session_date=self.session_date, session_open=self.opening,
+                session_close=self.closing, baseline=baseline, baseline_error=error,
+            )
+        if reference is not None:
+            state.history_reference = reference
+        if cumulative is not None:
+            state.cumulative_reference = cumulative
+            state._volume_results.pop(RELATIVE_VOLUME_TARGET, None)
         self._history_watermark = instant
-        return reference
+        return reference if reference is not None else cumulative
 
     def evaluate(self,symbol,*,at=None):
         """Evaluate one symbol using already-applied evidence, never rescan a journal."""
@@ -345,9 +434,53 @@ class IncrementalQuoteEngine:
                     reference = None  # no future denominator/provenance in a visible snapshot
         if ranges is not None:
             results.update((r.definition_id,r) for r in (ranges.range,ranges.p_range,ranges.n_range))
+        candle_inputs = candle_source = candle_received = cumulative_point = cumulative_reference = None
+        if self._volume_enabled:
+            if state.candle_volume is None:
+                # Lazily initialize missing evidence, without reading storage.
+                state.install_candle_volume(CumulativeCandleVolume.from_cache(
+                    symbol=symbol, session_date=self.session_date,
+                    session_open=self.opening, session_close=self.closing, cache=None,
+                ))
+            candle_inputs = state.candle_inputs_at(instant, live_mode=self.live_mode)
+            candle_source = state.candle_volume.source_id
+            candle_received = state.candle_volume.received
+            overnight, regular = candle_inputs.overnight, candle_inputs.regular
+            shares = state.shares_reference
+            if OVERNIGHT_TURNOVER_TARGET in self.active_targets:
+                results[OVERNIGHT_TURNOVER_TARGET] = state.memoized_volume_result(
+                    OVERNIGHT_TURNOVER_TARGET, (overnight, shares.value, shares.reason),
+                    lambda: calculate_overnight_share_turnover(overnight, shares.value,
+                                                               shares_reason=shares.reason),
+                )
+            if REGULAR_VOLUME_TARGET in self.active_targets:
+                results[REGULAR_VOLUME_TARGET] = regular
+            if REGULAR_TURNOVER_TARGET in self.active_targets:
+                results[REGULAR_TURNOVER_TARGET] = state.memoized_volume_result(
+                    REGULAR_TURNOVER_TARGET, (regular, shares.value, shares.reason),
+                    lambda: calculate_regular_session_turnover(regular, shares.value,
+                                                               shares_reason=shares.reason),
+                )
+            if self._relative_enabled:
+                if state.cumulative_reference is None:
+                    state.cumulative_reference = CumulativeCandleReference.from_baseline(
+                        symbol=symbol, session_date=self.session_date, session_open=self.opening,
+                        session_close=self.closing, baseline=None,
+                    )
+                cumulative_reference = state.cumulative_reference
+                baseline = cumulative_reference.baseline
+                visible = not self.live_mode or baseline is None or baseline.prepared_at_utc <= instant
+                relative, cumulative_point = state.memoized_volume_result(
+                    RELATIVE_VOLUME_TARGET, (regular, visible),
+                    lambda: cumulative_reference.normalize(regular, live_mode=self.live_mode, cutoff=instant),
+                )
+                results[RELATIVE_VOLUME_TARGET] = relative
+                if not visible:
+                    cumulative_reference = None
         return QuoteEngineSnapshot(
             self.session_date,symbol,instant,self._tiers.get(symbol,MembershipBand.OUTSIDE_UNI),
             MappingProxyType({t:results[t] for t in self.active_targets}),rolling,ranges,
             state.observed_outcomes,len(state.samples),daily_point,reference,
-            state.shares_reference,
+            state.shares_reference,candle_inputs,candle_source,candle_received,
+            cumulative_point,cumulative_reference,
         )

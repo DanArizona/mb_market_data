@@ -4,10 +4,12 @@ from datetime import timedelta
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from mb_market_data.incremental_quote_engine import (
     IncrementalQuoteEngine, INITIAL_TARGETS, RAW_TARGET, NORMALIZED_TARGET, PRICE_TARGETS,
+    VOLUME_TARGETS, OVERNIGHT_TURNOVER_TARGET, REGULAR_VOLUME_TARGET,
+    REGULAR_TURNOVER_TARGET, RELATIVE_VOLUME_TARGET,
 )
 from mb_market_data.observation_overlay import MembershipBand, ObservationOverlayProjector
 from mb_market_data.price_range_indicators import build_price_range_snapshot
@@ -15,7 +17,7 @@ from mb_market_data.quote_volume_indicators import build_quote_counter_snapshot,
 from mb_market_data.quote_journal_replay import MembershipRevisionEvent, QuoteAcquisitionEvent
 from mb_market_data.quote_observation_store import StoredAcquisition, StoredQuoteObservation
 from mb_market_data.sampling_membership import SamplingHierarchyRevision
-from test_volume_indicators import DAY, at
+from test_volume_indicators import DAY, at, bar, overlay as candle_overlay
 from test_indicator_dashboard import full_day_history_baseline, history_baseline
 from mb_market_data.overlay_indicators import build_volume_indicator_snapshot, _shares_reference
 
@@ -367,6 +369,197 @@ class TestIncrementalQuoteEngine(unittest.TestCase):
         # A fresh engine does not inherit prior-session references.
         new_engine = self.engine(active_targets=(RAW_TARGET,))
         self.assertIsNone(new_engine.evaluate("AAA").shares_reference.value)
+
+    def candle_fixture(self, *, targets=VOLUME_TARGETS, live_mode=False):
+        engine = self.engine(active_targets=targets, live_mode=live_mode)
+        projector = self.oracle()
+        return engine, projector
+
+    def candle_parity(self, engine, projector, source, baseline, instant, *, error=None):
+        actual = engine.evaluate("AAA", at=instant)
+        visible = replace(source, replay_time_utc=instant,
+                          quote_points=projector.snapshot(instant).quote_points)
+        expected = build_volume_indicator_snapshot(
+            visible, session_open=OPEN, session_close=CLOSE,
+            baseline=baseline, baseline_error=error, live_mode=engine.live_mode,
+            rolling_seconds=engine.rolling_seconds,
+        )
+        targets = dict(zip(VOLUME_TARGETS, (expected.overnight.turnover, expected.volume,
+                                            expected.turnover, expected.relative_volume)))
+        for target, result in targets.items():
+            if target in engine.active_targets:
+                self.assertEqual(actual.results[target], result, target)
+        self.assertEqual(actual.candle_inputs.overnight, expected.overnight.volume)
+        self.assertEqual(actual.candle_inputs.regular, expected.volume)
+        self.assertEqual(actual.candle_source_id, expected.source_id)
+        self.assertEqual(actual.candle_received_at_utc, expected.source_received_at_utc)
+        if RELATIVE_VOLUME_TARGET in engine.active_targets:
+            self.assertEqual(actual.cumulative_history_point, expected.baseline_point)
+        return actual
+
+    def volume_source(self, *, received=None):
+        return candle_overlay([
+            bar(9,25,200,symbol="AAA"), bar(9,30,100,symbol="AAA"),
+            bar(9,35,200,symbol="AAA"),
+        ], symbol="AAA", requested_until=at(9,40), received=received, quotes=())
+
+    def test_candle_targets_full_prefix_parity_and_source_replacement(self):
+        engine, projector = self.candle_fixture()
+        source = self.volume_source()
+        baseline = history_baseline("AAA")
+        engine.update_candle_volume("AAA", source.cache)
+        engine.update_history_reference("AAA", baseline)
+        for instant in (OPEN, at(9,30,1), at(9,35), at(9,40), at(9,45)):
+            if instant != OPEN:
+                event = self.event(instant, {"AAA":sample(instant)})
+                engine.apply(event)
+                projector.apply(event)
+            actual = self.candle_parity(engine, projector, source, baseline, instant)
+        self.assertEqual(tuple(actual.results), VOLUME_TARGETS)
+        self.assertIsNone(actual.rolling)
+        self.assertIsNone(actual.price_ranges)
+        self.assertEqual(actual.retained_counter_samples, 0)
+        self.assertEqual(actual.results[REGULAR_VOLUME_TARGET].value, 300)
+        self.assertEqual(actual.results[RELATIVE_VOLUME_TARGET].value, 1.5)
+        self.assertEqual(actual.results[RELATIVE_VOLUME_TARGET].status, "partial")
+
+        corrected = candle_overlay([bar(9,25,150,symbol="AAA"),bar(9,30,50,symbol="AAA")],
+            symbol="AAA", requested_until=at(9,40), raw_hash="b"*64, quotes=())
+        engine.update_candle_volume("AAA", corrected.cache, at=at(9,46))
+        updated = self.candle_parity(engine, projector, corrected, baseline, at(9,46))
+        self.assertEqual(updated.results[REGULAR_VOLUME_TARGET].value, 50)
+        self.assertEqual(updated.results[OVERNIGHT_TURNOVER_TARGET].value, 15)
+        self.assertNotEqual(updated.candle_source_id, actual.candle_source_id)
+        self.assertEqual(actual.results[REGULAR_VOLUME_TARGET].value, 300)
+
+    def test_turnover_reuses_results_on_equal_share_statements(self):
+        engine, projector = self.candle_fixture()
+        source = self.volume_source()
+        baseline = history_baseline("AAA")
+        engine.update_candle_volume("AAA", source.cache)
+        engine.update_history_reference("AAA", baseline)
+        from mb_market_data.indicator_core import calculate_overnight_share_turnover, calculate_regular_session_turnover
+        with patch("mb_market_data.incremental_quote_engine.calculate_overnight_share_turnover",
+                   wraps=calculate_overnight_share_turnover) as ov_calc, patch(
+                   "mb_market_data.incremental_quote_engine.calculate_regular_session_turnover",
+                   wraps=calculate_regular_session_turnover) as reg_calc:
+            snapshots = []
+            for second, shares in ((1,1000),(2,1000),(3,None),(4,2000),(5,0),(6,2000)):
+                t = at(9,35,second)
+                receipt, values, status = sample(t)
+                values["shares_outstanding"] = shares
+                event = self.event(t,{"AAA":(receipt,values,status)})
+                engine.apply(event)
+                projector.apply(event)
+                snapshots.append(self.candle_parity(engine,projector,source,baseline,t))
+            self.assertEqual(ov_calc.call_count,4)
+            self.assertEqual(reg_calc.call_count,4)
+            self.assertIs(snapshots[0].candle_inputs,snapshots[1].candle_inputs)
+            self.assertIs(snapshots[0].results[OVERNIGHT_TURNOVER_TARGET],
+                          snapshots[2].results[OVERNIGHT_TURNOVER_TARGET])
+            self.assertNotEqual(snapshots[0].shares_reference.acquisition_id,
+                                snapshots[1].shares_reference.acquisition_id)
+            self.assertEqual(snapshots[3].results[OVERNIGHT_TURNOVER_TARGET].value,10)
+            self.assertIsNone(snapshots[4].results[REGULAR_TURNOVER_TARGET].value)
+            self.assertEqual(snapshots[5].results[REGULAR_TURNOVER_TARGET].value,5)
+            # A new completed boundary changes regular volume, not overnight.
+            self.candle_parity(engine,projector,source,baseline,at(9,40))
+            self.assertEqual(ov_calc.call_count,4)
+            self.assertEqual(reg_calc.call_count,5)
+
+    def test_relative_target_only_and_history_replacement(self):
+        engine, projector = self.candle_fixture(targets=(RELATIVE_VOLUME_TARGET,))
+        source = self.volume_source()
+        baseline = history_baseline("AAA")
+        engine.update_candle_volume("AAA", source.cache)
+        before = self.candle_parity(engine,projector,source,None,at(9,35))
+        self.assertEqual(before.results[RELATIVE_VOLUME_TARGET].status,"waiting")
+        engine.update_history_reference("AAA",baseline,at=at(9,35))
+        ready = self.candle_parity(engine,projector,source,baseline,at(9,35))
+        self.assertEqual(ready.results[RELATIVE_VOLUME_TARGET].value,2)
+        replacement = history_baseline("AAA",first=200)
+        engine.update_history_reference("AAA",replacement,at=at(9,36))
+        updated = self.candle_parity(engine,projector,source,replacement,at(9,36))
+        self.assertEqual(tuple(updated.results),(RELATIVE_VOLUME_TARGET,))
+        self.assertEqual(updated.results[RELATIVE_VOLUME_TARGET].value,.5)
+        engine.update_history_reference("AAA",None,at=at(9,37),error="catalog unavailable")
+        failed = self.candle_parity(engine,projector,source,None,at(9,37),error="catalog unavailable")
+        self.assertEqual(failed.results[RELATIVE_VOLUME_TARGET].status,"unavailable")
+        self.assertIsNone(failed.results[RELATIVE_VOLUME_TARGET].value)
+
+    def test_live_candle_receipt_and_input_watermark(self):
+        engine, projector = self.candle_fixture(live_mode=True)
+        source = self.volume_source(received=at(9,35,5))
+        baseline = replace(history_baseline("AAA"), prepared_at_utc=at(9,35,10))
+        with self.assertRaises(ValueError):
+            engine.update_candle_volume("AAA",source.cache,at=at(9,35,4))
+        missing = replace(source,cache=None,candles=())
+        self.candle_parity(engine,projector,missing,None,at(9,35,4))
+        engine.update_candle_volume("AAA",source.cache,at=at(9,35,5))
+        engine.update_history_reference("AAA",baseline,at=at(9,35,5))
+        early = self.candle_parity(engine,projector,source,baseline,at(9,35,5))
+        self.assertEqual(early.results[RELATIVE_VOLUME_TARGET].status,"waiting")
+        self.assertIsNone(early.cumulative_history_reference)
+        later = self.candle_parity(engine,projector,source,baseline,at(9,35,10))
+        self.assertEqual(later.results[RELATIVE_VOLUME_TARGET].value,2)
+        self.assertIsNotNone(later.cumulative_history_reference)
+        with self.assertRaises(ValueError):
+            engine.apply(self.event(at(9,35,4),{"AAA":sample(at(9,35,4))}))
+        with self.assertRaises(ValueError):
+            engine.evaluate("AAA",at=at(9,35,4))
+        with self.assertRaises(ValueError):
+            engine.update_history_reference("AAA",baseline,at=at(9,35,4))
+        engine.update_candle_volume("AAA",None,at=at(9,36))
+        result = self.candle_parity(engine,projector,missing,baseline,at(9,36))
+        self.assertIsNone(result.candle_source_id)
+        self.assertEqual(result.results[REGULAR_VOLUME_TARGET].status,"waiting")
+
+    def test_opt_in_targets_preserve_persistence_boundary_and_old_defaults(self):
+        from mb_market_data.indicator_series_store import configuration
+        ordinary = self.engine()
+        self.assertEqual(ordinary.active_targets, INITIAL_TARGETS)
+        self.assertIsNone(ordinary.evaluate("AAA").candle_inputs)
+        with self.assertRaises(ValueError):
+            ordinary.update_candle_volume("AAA",self.volume_source().cache)
+        with self.assertRaises(ValueError):
+            configuration(session_date=DAY,session_open=OPEN,session_close=CLOSE,
+                          rolling_seconds=60,active_targets=VOLUME_TARGETS,
+                          source_identity={"fixture":True},implementation_identity={"fixture":True})
+        engine, projector = self.candle_fixture(targets=(*INITIAL_TARGETS,*VOLUME_TARGETS))
+        source = self.volume_source()
+        baseline = history_baseline("AAA")
+        engine.update_candle_volume("AAA",source.cache)
+        engine.update_history_reference("AAA",baseline)
+        t = at(9,35)
+        event = self.event(t,{"AAA":sample(t)})
+        engine.apply(event)
+        projector.apply(event)
+        actual = self.candle_parity(engine,projector,source,baseline,t)
+        self.assertEqual(tuple(actual.results),(*INITIAL_TARGETS,*VOLUME_TARGETS))
+        self.assertIsNotNone(actual.rolling)
+        self.assertIsNotNone(actual.price_ranges)
+        self.assertIn("shortened",actual.history_reference.reason)
+
+    def test_candle_inputs_retained_through_membership_and_isolated_by_symbol(self):
+        engine, projector = self.candle_fixture()
+        source = self.volume_source()
+        engine.update_candle_volume("AAA",source.cache)
+        engine.update_history_reference("AAA",history_baseline("AAA"))
+        before = engine.evaluate("AAA",at=at(9,35))
+        other = engine.evaluate("BBB",at=at(9,35))
+        self.assertIsNone(other.candle_source_id)
+        self.assertEqual(other.results[REGULAR_VOLUME_TARGET].status,"waiting")
+        engine.apply(self.membership(1,when=at(9,36),uni=("BBB",)))
+        removed = engine.evaluate("AAA")
+        self.assertEqual(removed.tier,MembershipBand.OUTSIDE_UNI)
+        self.assertEqual(removed.candle_source_id,before.candle_source_id)
+        engine.apply(self.membership(2,when=at(9,37),focus=("AAA",)))
+        returned = engine.evaluate("AAA")
+        self.assertEqual(returned.tier,MembershipBand.FOCUS)
+        self.assertEqual(returned.results[RELATIVE_VOLUME_TARGET],before.results[RELATIVE_VOLUME_TARGET])
+        self.assertEqual(returned.candle_source_id,before.candle_source_id)
+        new_engine = self.engine(active_targets=VOLUME_TARGETS)
+        self.assertIsNone(new_engine.evaluate("AAA").candle_source_id)
 
     def normalization_fixture(self, *, live_mode=False, close=None, targets=INITIAL_TARGETS):
         # Normal-length synthetic schedule on the fixture date is intentional.
