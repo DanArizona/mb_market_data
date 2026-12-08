@@ -133,3 +133,35 @@ reference coverage. Expected offline count: 543. New tests and saved-session
 parity remain pending MasterBot execution. Implementation identity changes;
 do not resume an older live derived generation under this new code. No main,
 collector, production journal, credentials or provider changes.
+
+## December 8 — shares reference qualification and cumulative candle input candidate
+
+MasterBot reported 543/543 workspace tests PASS in 16.175 s at `5f950d8`.
+The completed December 7 independent comparison passed: 11,876 events,
+191 revisions, 11,685 acquisitions, 853,824 observations, 854,473 affected
+symbol evaluations and 600 tracked/active symbols. Zero mismatches; all 65
+shares-reference and range comparisons numeric, 55 numeric rolling comparisons,
+39 numeric normalized comparisons. Five comparison symbols: MSFT, INTC,
+NVDA, SUPA, FDVS. Engine calculation 29.182898 s, ~29,258 observations/engine
+second; total 98.847664 s, history loading 16.736606 s (52 ready, 84 unavailable,
+464 waiting for December 7 specifically). This is completed-session
+retrospective evidence, not a live contention/persistence qualification.
+No provider, source journal or history writes reported.
+
+Next small isolated increment: compile a validated same-symbol/day five-minute
+OHLCV cache once into integer cumulative-volume and returned-bar-count tables
+from midnight through the saved regular close (193 boundaries for a normal
+day; 157 for a 13:00 close). Constant-time boundary evaluation of the existing
+overnight and regular volume primitives; no quote-loop candle scans. Preserve
+missing-versus-zero, sparse omissions, unfinished and unsupported tails,
+live receipt gating and historical modeled interval completion. Retain source
+identity and receipt; source replacement builds new tables, never adds two
+overlapping acquisitions. The pure component does not select sources, verify
+an external projection, read/write storage, schedule input changes, alter
+the live quote engine or publish results. Six synthetic tests compare against
+the independent existing selected-symbol adapter, including all short-day
+boundaries, normal-day receipt and stale-tail behavior, missing/zero data,
+request coverage, corrections and identity/bounds rejection. Expected suite
+549; execution pending. Later connect these inputs and the cached share
+reference to the turnover definitions and the dated time-of-day median curve.
+Continuous all-symbol OHLCV acquisition and persistence remain separate.
