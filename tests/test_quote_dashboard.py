@@ -1142,6 +1142,8 @@ class TestQuoteDashboard(unittest.TestCase):
         tree=layout.get_json()
         self.assertFalse(find(tree,"activity-replay").get("disabled",False))
         panel=find(tree,"replay-controls-panel")
+        self.assertIn("replay-controls-live", panel["className"].split())
+        self.assertEqual(find(panel,"replay-status")["children"],"Following journal")
         self.assertEqual(find(panel,"workspace-mode")["value"],"real-time")
         self.assertIsNone(find(find(tree,"main-workspace"),"workspace-mode"))
         for component_id in (
@@ -1177,7 +1179,7 @@ class TestQuoteDashboard(unittest.TestCase):
                 result=response.get_json()["response"]
                 for item in ("replay-toggle","replay-step","replay-tick"):
                     self.assertTrue(result[item]["disabled"])
-                self.assertEqual(result["replay-status"]["children"],"Following committed journal")
+                self.assertEqual(result["replay-status"]["children"],"Following journal")
                 self.assertEqual(controller.snapshot(),before)
 
     def test_operational_health_refreshes_while_replay_is_paused_without_advancing_it(self):
@@ -1371,6 +1373,7 @@ class TestQuoteDashboard(unittest.TestCase):
         self.assertEqual(len(workspace_children), 2)
         self.assertIsNone(find_component(main_workspace, "workspace-mode"))
         self.assertIsNotNone(find_component(find_component(tree, "replay-controls-panel"), "workspace-mode"))
+        self.assertNotIn("replay-controls-live", find_component(tree, "replay-controls-panel")["props"]["className"].split())
         self.assertEqual(workspace_children[1]["props"]["id"], "dashboard-tabs")
         self.assertIn("observation-overlay-units", json.dumps(sidebar))
         self.assertNotIn("observation-overlay-units", json.dumps(chart_panel))
@@ -1551,6 +1554,9 @@ class TestQuoteDashboard(unittest.TestCase):
         self.assertIn(b".dash-dropdown-content", stylesheet.data)
         self.assertIn(b".replay-speed-dropdown .Select-control", stylesheet.data)
         self.assertIn(b".replay-speed-dropdown .Select-menu-outer", stylesheet.data)
+        self.assertIn(b".replay-controls-live .seek-control > span", stylesheet.data)
+        self.assertIn(b".replay-controls-live .speed-control > span", stylesheet.data)
+        self.assertIn(b".replay-controls-live .replay-speed-dropdown .Select-value-label", stylesheet.data)
         self.assertIn(b".Select-menu-outer .VirtualizedSelectFocusedOption", stylesheet.data)
         self.assertIn(b".Select-menu-outer .VirtualizedSelectSelectedOption", stylesheet.data)
         self.assertIn(b"--overlay-navigator-selected", stylesheet.data)

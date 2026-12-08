@@ -912,7 +912,7 @@ def _control_values(
     replay: DashboardReplaySnapshot, *, live_mode: bool = False,
 ) -> tuple[str, bool, bool, bool, str, str, str, str, dict[str, str]]:
     if live_mode:
-        return ("Play", True, True, True, "Following committed journal",
+        return ("Play", True, True, True, "Following journal",
                 "replay-status", _time_text(replay.replay_time_utc),
                 f"{replay.applied_event_count:,} committed events",
                 {"width": "0%"})
@@ -1602,7 +1602,7 @@ def create_quote_dashboard(
                     ),
                 ],
                 id="replay-controls-panel",
-                className="replay-controls",
+                className="replay-controls replay-controls-live" if live_mode else "replay-controls",
                 style={"display": "none"},
                 **{"aria-label": "Replay controls"},
             ),

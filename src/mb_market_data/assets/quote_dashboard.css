@@ -1840,3 +1840,29 @@ body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .Calendar
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+/* In Real Time only, labels and disabled replay values use the theme's quiet
+   color. Do not dim the mode selector or the committed-stream status/readout. */
+.replay-controls-live .historical-date-controls > label,
+.replay-controls-live .seek-control > span,
+.replay-controls-live .speed-control > span {
+  color: var(--quiet);
+}
+.replay-controls-live .replay-speed-dropdown .Select-control,
+.replay-controls-live .replay-speed-dropdown .Select-value-label,
+.replay-controls-live .replay-speed-dropdown .Select-placeholder,
+.replay-controls-live .replay-speed-dropdown .Select-input input {
+  color: var(--quiet) !important;
+  cursor: not-allowed;
+}
+.replay-controls-live .replay-speed-dropdown .Select-arrow {
+  border-top-color: var(--quiet);
+}
+.replay-controls-live .replay-speed-dropdown .dash-dropdown {
+  color: var(--quiet);
+  cursor: not-allowed;
+  border-color: var(--line);
+}
+.replay-controls-live .replay-speed-dropdown .dash-dropdown:hover {
+  border-color: var(--line);
+}
