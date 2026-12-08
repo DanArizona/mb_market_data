@@ -17,7 +17,7 @@ from mb_market_data.quote_observation_store import StoredAcquisition, StoredQuot
 from mb_market_data.sampling_membership import SamplingHierarchyRevision
 from test_volume_indicators import DAY, at
 from test_indicator_dashboard import full_day_history_baseline, history_baseline
-from mb_market_data.overlay_indicators import build_volume_indicator_snapshot
+from mb_market_data.overlay_indicators import build_volume_indicator_snapshot, _shares_reference
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"probes"))
 from inspect_incremental_quote_engine import evaluate_events
@@ -279,6 +279,94 @@ class TestIncrementalQuoteEngine(unittest.TestCase):
         self.assertEqual(engine.evaluate(symbols[30]).observed_outcomes,1)
         self.assertIsNone(engine.evaluate(symbols[0]).price_ranges)
 
+
+    def assert_share_parity(self, engine, projector, instant, symbol="AAA"):
+        actual = engine.evaluate(symbol, at=instant).shares_reference
+        expected = _shares_reference(projector.snapshot(instant), instant)
+        self.assertEqual(
+            (actual.value, actual.observed_at_utc, actual.acquisition_id, actual.reason),
+            expected,
+        )
+        return actual
+
+    def test_incremental_shares_reference_matches_full_prefix(self):
+        engine = self.engine()
+        projector = self.oracle()
+        initial = self.assert_share_parity(engine, projector, OPEN)
+        self.assertIsNone(initial.value)
+        self.assertIsNone(initial.observed_at_utc)
+        t = at(9,31)
+        # Null/absent or failed quote: retain the last statement.
+        # An explicitly invalid value invalidates it; a valid one restores it.
+        statements = (
+            (1000, "quote", 1),
+            (1000, "quote", 1),
+            (None, "quote", 1),
+            (2000, "request_error", 1),
+            (0, "quote", 1),
+            (None, "quote", 1),
+            (True, "quote", 1),
+            (123.5, "quote", 1),
+            (2000.0, "quote", 0),
+            (2500, "quote", 1),
+        )
+        expected_values = (1000,1000,1000,1000,None,None,None,None,2000,2500)
+        retained = []
+        for i, (raw,status,realtime) in enumerate(statements):
+            when = t + timedelta(seconds=i)
+            receipt, values, _ = sample(when, status=status, realtime=realtime)
+            values["shares_outstanding"] = raw
+            event = self.event(when, {"AAA": (receipt,values,status)})
+            engine.apply(event)
+            projector.apply(event)
+            result = self.assert_share_parity(engine, projector, when)
+            self.assertEqual(result.value, expected_values[i])
+            retained.append(result)
+        self.assertEqual(retained[0].value, retained[1].value)
+        self.assertNotEqual(retained[0].acquisition_id, retained[1].acquisition_id)
+        self.assertIs(retained[1], retained[2])
+        self.assertIs(retained[2], retained[3])
+        self.assertIs(retained[4], retained[5])
+        self.assertIsNone(engine.evaluate("BBB").shares_reference.value)
+        self.assertEqual(retained[0].value, 1000)  # immutable past snapshot
+
+    def test_shares_reference_equal_availability_uses_acquisition_identity(self):
+        engine = IncrementalQuoteEngine(session_date=DAY, session_open=OPEN, session_close=CLOSE)
+        projector = ObservationOverlayProjector(cache=None,symbol="AAA",session_date=DAY)
+        membership = self.membership(focus=("AAA",))
+        engine.apply(membership)
+        projector.apply(membership)
+        t = at(9,31)
+        def reading(shares):
+            receipt, values, status = sample(t)
+            values["shares_outstanding"] = shares
+            return receipt,values,status
+        # Engine event order is channel then ID at equal availability.
+        # The reference oracle uses availability then acquisition ID.
+        uni = self.event(t, {"AAA":reading(1000)}, channel="uni")
+        focus = self.event(t, {"AAA":reading(2000)}, channel="focus")
+        for event in (focus,uni):
+            engine.apply(event)
+            projector.apply(event)
+            result = self.assert_share_parity(engine,projector,t)
+        self.assertEqual(result.value, 2000)
+        self.assertEqual(result.acquisition_id,focus.acquisition.acquisition_id)
+
+    def test_shares_reference_retained_across_membership_and_new_session_reset(self):
+        engine = self.engine(active_targets=(RAW_TARGET,))
+        t = at(9,31)
+        engine.apply(self.event(t,{"AAA":sample(t)}))
+        reference = engine.evaluate("AAA").shares_reference
+        self.assertEqual(reference.value,1000)
+        engine.apply(self.membership(1,when=t+timedelta(seconds=1),uni=("BBB",)))
+        self.assertEqual(engine.evaluate("AAA").tier,MembershipBand.OUTSIDE_UNI)
+        self.assertIs(engine.evaluate("AAA").shares_reference,reference)
+        engine.apply(self.membership(2,when=t+timedelta(seconds=2),focus=("AAA",)))
+        self.assertEqual(engine.evaluate("AAA").tier,MembershipBand.FOCUS)
+        self.assertIs(engine.evaluate("AAA").shares_reference,reference)
+        # A fresh engine does not inherit prior-session references.
+        new_engine = self.engine(active_targets=(RAW_TARGET,))
+        self.assertIsNone(new_engine.evaluate("AAA").shares_reference.value)
 
     def normalization_fixture(self, *, live_mode=False, close=None, targets=INITIAL_TARGETS):
         # Normal-length synthetic schedule on the fixture date is intentional.

@@ -106,3 +106,30 @@ Operator supplied completed journal audit, immediate replay and final live indic
 Replay completed successfully: 8,684 events (68 revisions, 8,616 acquisitions), 499,141 observations, 21.634 seconds; sequence SHA-256 4dfe6e2321dc540c37129018ab4f9b1d288be9f7c00e553cc047d780d93a1edd. Event window 09:30:00 ET r0 through 15:59:58.242969 ET final acquisition; the opening event is prepublished r0, not evidence of morning collection. Final r67 597 Uni / 59 Focus / 20 Hot with all current members having latest quote results. 138 slot skips are not replay events.
 
 Independent indicator process final receipt: ENDED_AT_CUTOFF at 16:02:01.200072 ET, PID 63784, database output/indicator-live-qa/2026-12-04/N60.sqlite3; source committed/eligible, durable and verified event counts all 8,684; backlog zero; 597 active symbols; last event exactly matches replay timestamp 2026-12-04T20:59:58.242969Z. Reported 2,498,905 indicator points, five calculation targets (499,781 symbol evaluations; 640 more than quote observation rows, consistent with membership-related evaluations). Reference lookups 61,141, errors 0, pending changes 0. Final batch 0.0263 s. Final event age 122.957 s reflects close-drain receipt timing rather than intraday backlog. No provider calls/raw journal writes reported. Live process drained through the complete collected partial-session source event stream after successful earlier interruption recovery. This is receipt-level completeness, not an independent full readback/numerical parity audit of the live output. No evidence of additional Uni/Focus gaps after 11:18; Hot gaps require separate attribution if investigated. Full-day live qualification with normal opening and detailed history ledger/outcome review remain open. No extra provider calls needed. Preserve raw and derived databases.
+
+## December 8 — incremental shares-outstanding reference candidate
+
+Base: accepted experimental GUI `7f6a7d9`, isolated indicator-input-state
+branch. The operator agreed that shares outstanding ordinarily remains constant
+during a session. Retain one immutable latest stated reference per tracked
+symbol (value, availability time, acquisition ID and validity reason). Use
+the existing selected-symbol quote-reference policy: absent/normalized-null
+fields carry the last statement, explicit invalid counts invalidate it,
+and valid later statements restore it. Non-quote outcomes do not replace it.
+Compare availability time and acquisition identity, including simultaneous
+cross-channel completions; receipt/trade timestamps and rolling-counter
+eligibility do not change this separate reference rule. Repeated equal
+statements refresh provenance, not the numeric dependency. No full-prefix
+scan, provider request, I/O, or new persisted target. State survives membership
+changes and resets with a fresh session engine. No changes to turnover formulas
+or current live acquisition; future turnover calculation should be driven by
+value/quality changes and volume updates, not every identical share statement.
+
+Three synthetic tests add parity against the selected-symbol full-prefix
+reference, missing/invalid/recovery, equal-time order, retained membership
+state and fresh-engine isolation. The saved-session incremental comparison
+probe also compares value and observation provenance and reports numeric share
+reference coverage. Expected offline count: 543. New tests and saved-session
+parity remain pending MasterBot execution. Implementation identity changes;
+do not resume an older live derived generation under this new code. No main,
+collector, production journal, credentials or provider changes.

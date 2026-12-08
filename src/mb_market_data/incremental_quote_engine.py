@@ -15,7 +15,7 @@ from typing import Mapping
 
 from .indicator_core import (
     IndicatorResult, ROLLING_QUOTE_COUNTER_VOLUME, ROLLING_QUOTE_DAILY_CANDLE_RATIO, SESSION_PRICE_RANGE,
-    SESSION_POSITIVE_RANGE, SESSION_NEGATIVE_RANGE,
+    SESSION_POSITIVE_RANGE, SESSION_NEGATIVE_RANGE, valid_share_count,
 )
 from .observation_overlay import ET, MembershipBand, OverlayQuotePoint
 from .history_stats import PreparedBaseline, BaselinePoint
@@ -50,6 +50,23 @@ def _sample_key(sample):
 
 
 @dataclass(frozen=True, slots=True)
+class SharesOutstandingReference:
+    """Latest stated same-session quote reference, not an inferred share count.
+
+    The numeric value and validity are dependency inputs; the observation
+    timestamp and acquisition ID identify the most recent provider statement.
+    Repeated equal statements refresh provenance without changing the value.
+    """
+    value: int | None = None
+    observed_at_utc: datetime | None = None
+    acquisition_id: str | None = None
+    reason: str = "Shares outstanding are unavailable in visible quote observations."
+
+
+EMPTY_SHARES_REFERENCE = SharesOutstandingReference()
+
+
+@dataclass(frozen=True, slots=True)
 class QuoteEngineSnapshot:
     session_date: date
     symbol: str
@@ -62,10 +79,11 @@ class QuoteEngineSnapshot:
     retained_counter_samples: int
     rolling_daily_point: BaselinePoint | None = None
     history_reference: DailyCandleReference | None = None
+    shares_reference: SharesOutstandingReference = EMPTY_SHARES_REFERENCE
 
 
 class _SymbolState:
-    """Receipt-sorted rolling input plus constant-size price-reference state."""
+    """Receipt-sorted rolling input plus constant-size price and share references."""
 
     def __init__(self):
         self.samples: list[QuoteCounterSample] = []
@@ -74,6 +92,7 @@ class _SymbolState:
         self.newest_price_reason = self.newest_price_key = None
         self.observed_outcomes = 0
         self.history_reference = EMPTY_REFERENCE
+        self.shares_reference = EMPTY_SHARES_REFERENCE
 
     def _insert(self, sample):
         # Acquisition completion order is not necessarily receipt order.
@@ -94,8 +113,29 @@ class _SymbolState:
             if keep:
                 del self.samples[:keep]
 
+    def _update_shares_reference(self, point):
+        # Preserve the selected-symbol full-prefix reference contract: quote
+        # status, same session (validated by apply), and availability order,
+        # not trade/receipt time or the rolling-volume eligibility rules.
+        if point.status != "quote":
+            return
+        raw = point.values.get("shares_outstanding")
+        if raw is None:
+            return  # absent statements do not invalidate a retained value
+        previous = self.shares_reference
+        key = (_utc(point.available_at_utc), point.acquisition_id)
+        if previous.observed_at_utc is not None and key <= (
+                previous.observed_at_utc, previous.acquisition_id):
+            return
+        value = valid_share_count(raw)
+        self.shares_reference = SharesOutstandingReference(
+            value, key[0], key[1],
+            "" if value is not None else "Latest stated shares-outstanding value is invalid.",
+        )
+
     def update(self, point, *, opening, closing, counter_enabled, price_enabled):
         self.observed_outcomes += 1
+        self._update_shares_reference(point)
         times = eligible_quote_times(point, instant=point.available_at_utc,
                                     opening=opening, closing=closing)
         if times is None:
@@ -309,4 +349,5 @@ class IncrementalQuoteEngine:
             self.session_date,symbol,instant,self._tiers.get(symbol,MembershipBand.OUTSIDE_UNI),
             MappingProxyType({t:results[t] for t in self.active_targets}),rolling,ranges,
             state.observed_outcomes,len(state.samples),daily_point,reference,
+            state.shares_reference,
         )

@@ -86,6 +86,7 @@ def evaluate_events(events, *, day, bounds, lookup, poll_seconds_by_run,
     compared_numeric_normalized = Counter()
     compared_numeric_rolling = Counter()
     compared_numeric_range = Counter()
+    compared_numeric_shares = Counter()
     mismatches = []
     mismatch_count = 0
     event_count = acquisitions = memberships = observations = evaluations = 0
@@ -120,7 +121,12 @@ def evaluate_events(events, *, day, bounds, lookup, poll_seconds_by_run,
                 compared_numeric_normalized[symbol]+=1
             if actual.price_ranges.range.value is not None:
                 compared_numeric_range[symbol]+=1
+            if actual.shares_reference.value is not None:
+                compared_numeric_shares[symbol]+=1
             for name,a,b in (
+                ("shares_reference", (actual.shares_reference.value, actual.shares_reference.observed_at_utc,
+                                      actual.shares_reference.acquisition_id),
+                 (expected.shares_outstanding, expected.shares_observed_at_utc, expected.shares_acquisition_id)),
                 ("rolling",actual.rolling,expected.quote_counter.rolling),
                 ("normalization",actual.results[NORMALIZED_TARGET],expected.rolling_daily_ratio),
                 ("daily_point",actual.rolling_daily_point,expected.rolling_daily_point),
@@ -214,6 +220,8 @@ def evaluate_events(events, *, day, bounds, lookup, poll_seconds_by_run,
         "numeric_rolling_comparisons":dict(compared_numeric_rolling),
         "numeric_normalized_comparisons":dict(compared_numeric_normalized),
         "numeric_range_comparisons":dict(compared_numeric_range),
+        "numeric_shares_reference_comparisons":dict(compared_numeric_shares),
+        "shares_reference_numeric_parity_demonstrated":bool(sum(compared_numeric_shares.values())) and not mismatch_count,
         "normalized_numeric_parity_demonstrated":bool(sum(compared_numeric_normalized.values())) and not mismatch_count,
         "mismatches":mismatch_count,"first_mismatches":mismatches,
         "timings_seconds":{**{k:round(timings[k],6) for k in (
