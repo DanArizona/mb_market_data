@@ -747,6 +747,111 @@ class TestIncrementalQuoteEngine(unittest.TestCase):
                     writer.append(event_id="bad",kind="quote",at=at(9,35),
                                   source_hash="fixture",snapshots=(snapshot,))
 
+    def candle_replay_fixture(self):
+        from persist_candle_indicator_series import input_manifest,SCHEDULE
+        from mb_market_data.indicator_candle_series import candle_configuration
+        source = self.volume_source()
+        pinned = {"AAA":(source.cache,history_baseline("AAA"),None)}
+        # AAA joins at 09:35, after the initial roster. Both equal-time
+        # quote events must be applied before the 09:35 boundary.
+        events = [self.membership(uni=("BBB",)),
+                  self.membership(1,when=at(9,35),uni=("AAA","BBB"),focus=("AAA",))]
+        for shares in (1000,2000):
+            receipt,values,status = sample(at(9,35))
+            values["shares_outstanding"] = shares
+            events.append(self.event(at(9,35),{"AAA":(receipt,values,status)},
+                                     revision=1,channel="focus"))
+        events.append(self.event(at(9,35,1),{"BBB":sample(at(9,35,1))},revision=1))
+        events.append(self.membership(2,when=at(9,45),uni=("BBB",)))
+        config = candle_configuration(session_date=DAY,session_open=OPEN,session_close=CLOSE,
+            symbols=("AAA",),source_identity={"inputs":input_manifest(pinned),"schedule":SCHEDULE},
+            implementation_identity={"fixture":"v1"})
+        return events,pinned,config
+
+    def test_candle_replay_driver_boundary_order_and_change_readback(self):
+        from persist_candle_indicator_series import persist_candle_events,check_readback
+        from mb_market_data.indicator_candle_series import CandleSeriesWriter,CandleSeriesReader
+        events,pinned,config = self.candle_replay_fixture()
+        engine = IncrementalQuoteEngine(session_date=DAY,session_open=OPEN,
+                                        session_close=CLOSE,active_targets=VOLUME_TARGETS)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"series.sqlite3"
+            with CandleSeriesWriter(path,config=config) as writer:
+                report,expected = persist_candle_events(iter(events),engine=engine,writer=writer,pinned=pinned)
+                summary = writer.finish()
+            self.assertEqual(report["source_events"],6)
+            self.assertEqual(report["boundary_events"],42)
+            self.assertEqual(summary["events"],48)
+            self.assertEqual(report["selected_quote_observations"],{"AAA":2})
+            self.assertEqual(summary["candidate_points"],summary["evaluations"]*4)
+            self.assertGreater(summary["suppressed_points"],0)
+            self.assertEqual(expected[0][0],at(9,35))
+            reader = CandleSeriesReader(path)
+            point = reader.as_of("AAA",OVERNIGHT_TURNOVER_TARGET,at(9,35))
+            self.assertEqual(point.result.value,10)
+            self.assertEqual(point.provenance["shares"]["value"],2000)
+            self.assertEqual(reader.as_of("AAA",REGULAR_VOLUME_TARGET,at(13,0)).tier,"outside_uni")
+            self.assertIsNone(reader.as_of("AAA",REGULAR_VOLUME_TARGET,at(9,34)))
+            with closing(sqlite3.connect(path)) as db:
+                kinds = [row[0] for row in db.execute(
+                    "SELECT kind FROM events WHERE evaluated_us=? ORDER BY event_no",
+                    (int(at(9,35).timestamp()*1000000),))]
+            self.assertEqual(kinds,["membership","quote","quote","boundary"])
+            checks = check_readback(path,expected,("AAA",))
+            self.assertEqual(checks["readback_mismatches"],0)
+            self.assertTrue(all(n==42 for n in checks["numeric_boundary_comparisons_by_target"].values()))
+
+    def test_candle_replay_driver_independent_rebuild(self):
+        from persist_candle_indicator_series import persist_candle_events
+        from mb_market_data.indicator_candle_series import CandleSeriesWriter
+        events,pinned,config = self.candle_replay_fixture()
+        summaries = []
+        with TemporaryDirectory() as folder:
+            for index in range(2):
+                engine = IncrementalQuoteEngine(session_date=DAY,session_open=OPEN,
+                                                session_close=CLOSE,active_targets=VOLUME_TARGETS)
+                with CandleSeriesWriter(Path(folder)/f"{index}.sqlite3",config=config,
+                                        commit_events=index+1) as writer:
+                    persist_candle_events(iter(events),engine=engine,writer=writer,pinned=pinned)
+                    summaries.append(writer.finish())
+            self.assertEqual(summaries[0],summaries[1])
+
+    def test_candle_replay_driver_pins_inputs_and_rejects_changed_manifest(self):
+        from persist_candle_indicator_series import persist_candle_events
+        from mb_market_data.indicator_candle_series import CandleSeriesWriter,CandleSeriesReader
+        events,pinned,config = self.candle_replay_fixture()
+        engine = IncrementalQuoteEngine(session_date=DAY,session_open=OPEN,
+                                        session_close=CLOSE,active_targets=VOLUME_TARGETS)
+        cache,baseline,error = pinned["AAA"]
+        changed = {"AAA":(replace(cache,source_payload_sha256="b"*64),baseline,error)}
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"series.sqlite3"
+            with CandleSeriesWriter(path,config=config) as writer:
+                with self.assertRaisesRegex(ValueError,"pinned inputs differ"):
+                    persist_candle_events(iter(events),engine=engine,writer=writer,pinned=changed)
+            with self.assertRaises(ValueError):
+                CandleSeriesReader(path)
+
+    def test_candle_replay_readback_missing_history_is_not_numeric_coverage(self):
+        from persist_candle_indicator_series import persist_candle_events,check_readback,input_manifest,SCHEDULE
+        from mb_market_data.indicator_candle_series import CandleSeriesWriter,candle_configuration
+        events,pinned,config = self.candle_replay_fixture()
+        pinned = {"AAA":(pinned["AAA"][0],None,None)}
+        config = candle_configuration(session_date=DAY,session_open=OPEN,session_close=CLOSE,
+            symbols=("AAA",),source_identity={"inputs":input_manifest(pinned),"schedule":SCHEDULE},
+            implementation_identity={"fixture":"v1"})
+        engine = IncrementalQuoteEngine(session_date=DAY,session_open=OPEN,
+                                        session_close=CLOSE,active_targets=VOLUME_TARGETS)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"series.sqlite3"
+            with CandleSeriesWriter(path,config=config) as writer:
+                report,expected = persist_candle_events(iter(events),engine=engine,writer=writer,pinned=pinned)
+                writer.finish()
+            checks = check_readback(path,expected,("AAA",))
+            self.assertEqual(checks["readback_mismatches"],0)
+            self.assertEqual(checks["numeric_boundary_comparisons_by_target"][RELATIVE_VOLUME_TARGET],0)
+            self.assertEqual(checks["numeric_boundary_comparisons_by_target"][REGULAR_VOLUME_TARGET],42)
+
     def normalization_fixture(self, *, live_mode=False, close=None, targets=INITIAL_TARGETS):
         # Normal-length synthetic schedule on the fixture date is intentional.
         close=close or at(16,0)

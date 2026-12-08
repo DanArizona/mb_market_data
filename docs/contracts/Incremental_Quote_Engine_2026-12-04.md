@@ -305,3 +305,38 @@ directly to writer.append. Require the specific ordering rejection,
 failed writer state, refused seal, incomplete reader rejection and
 existing-file protection. No storage implementation changes; same 568
 tests expected, rerun pending. The previous checkpoint remains unqualified.
+
+## December 8 — finished-session candle-series replay driver candidate
+
+MasterBot reported 568/568 tests PASS in 15.113 s at `0cb3132`, with
+zero failures/errors/skips, provider calls or production changes.
+The corrected writer regression fixture and isolated storage module are
+synthetic-qualified.
+
+Add `probes/persist_candle_indicator_series.py`, an isolated completed-session
+driver. Pin each selected symbol's exact normalized candle payload and
+prepared historical baseline (or explicit missing/error outcome) in memory
+and in generation configuration; input selection is once per symbol,
+not a simultaneous catalog-wide snapshot. Preserve journal/plan and
+retained WAL physical hashes and implementation identity; recheck the
+inactive plan and source hashes before sealing. Apply complete source
+events in causal order, install pinned inputs on first admission, evaluate
+selected affected symbols, and add every completed five-minute boundary
+through regular close. At a same-time tie, apply all source events before
+the boundary evaluation. Persist the complete source/boundary event ledger
+even when no selected evaluation occurs; retain state through demotion and
+re-admission. Boundary evaluation includes tracked selected symbols, not
+unadmitted symbols. Source publication hashes and explicit schedule policy
+distinguish raw events from modeled clock boundaries.
+
+Compare carried-forward stored results and tier at every boundary (including
+absence before admission), with an independent closing as-of query; report
+counts, numeric coverage, per-series publication counts and close readback.
+Verify every logical stored row before COMPLETE. Optional --compare-db
+verifies another completed generation and compares logical hashes; changed
+inputs/configuration need a new generation rather than a forced match.
+The replay does not claim original live reference or candle availability,
+raw provider equivalence, or full polling coverage. No current-session
+acquisition, history preparation, quote storage changes, live persistence
+or production modifications. Four synthetic driver tests added (572 expected);
+execution pending. Actual saved-evidence build and independent rebuild next.
