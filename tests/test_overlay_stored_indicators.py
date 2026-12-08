@@ -1,5 +1,10 @@
 """Completed generation attachment, historical windows, and optional Dash wiring."""
 from dataclasses import replace
+from unittest.mock import Mock
+from mb_market_data.overlay_stored_indicator_view import build_stored_indicator_figure
+from mb_market_data.overlay_stored_indicators import StoredSeriesWindow
+from mb_market_data.indicator_series_store import StoredIndicatorPoint
+from mb_market_data.indicator_core import IndicatorResult, INDICATOR_DEFINITIONS
 from datetime import timedelta
 import json
 from pathlib import Path
@@ -159,6 +164,98 @@ class TestOverlayStoredIndicators(unittest.TestCase):
         self.assertEqual(response.status_code,200)
         self.assertEqual(dashboard.find_component(response.get_json(),key)["children"],"—")
         self.assertIn("BBB",dashboard.find_component(response.get_json(),"stored-indicator-context")["children"])
+
+    def test_stored_candle_plot_exact_prefix_and_held_endpoint(self):
+        catalog = self.catalog(self.candle())
+        overlay = dashboard.make_controller().snapshot().observation_overlay
+        overlay = replace(overlay,replay_time_utc=at(9,44))
+        fig = build_stored_indicator_figure(catalog,overlay,OVERNIGHT_TURNOVER_TARGET)
+        trace = fig.data[0]
+        self.assertEqual(trace.line.shape,"hv")
+        self.assertFalse(trace.connectgaps)
+        self.assertEqual(trace.y[-1],10)
+        self.assertEqual(trace.x[-1],"2026-11-27T09:44:00")
+        self.assertEqual(trace.customdata[-1][0],"Held value (display only)")
+        self.assertTrue(all(x<="2026-11-27T09:44:00" for x in trace.x))
+        self.assertEqual(trace.marker.size[-1],0)
+        self.assertIn("09:35:00 ET",trace.customdata[-1][1])
+        self.assertTrue(any(y is None for y in trace.y))
+        self.assertEqual(fig.layout.yaxis.ticksuffix,"%")
+
+    def test_stored_plot_missing_date_symbol_and_rolling_window(self):
+        catalog = self.catalog(self.candle(),self.quote())
+        overlay = dashboard.make_controller().snapshot().observation_overlay
+        cases = (
+            (replace(overlay,session_date=DAY+timedelta(days=1)),REGULAR_VOLUME_TARGET,60,"trading date"),
+            (replace(overlay,symbol="BBB"),REGULAR_VOLUME_TARGET,60,"No stored series"),
+            (replace(overlay,replay_time_utc=at(9,34)),REGULAR_VOLUME_TARGET,60,"No stored publication"),
+            (overlay,NORMALIZED_TARGET,30,"selected window is 30 s"),
+        )
+        for source,target,seconds,reason in cases:
+            with self.subTest(target=target,reason=reason):
+                figure = build_stored_indicator_figure(catalog,source,target,rolling_seconds=seconds)
+                self.assertFalse(figure.data)
+                self.assertTrue(any(reason in a.text for a in figure.layout.annotations))
+
+    def test_quote_plot_percent_conversion_and_no_synthetic_endpoint(self):
+        overlay = dashboard.make_controller().snapshot().observation_overlay
+        definition = INDICATOR_DEFINITIONS[NORMALIZED_TARGET]
+        result = IndicatorResult(definition.definition_id,definition.version,.02,
+            definition.unit,"ready","fixture",at(9,36),definition.dependencies)
+        point = StoredIndicatorPoint("AAA",1,"q",at(9,36),"hot",result)
+        catalog = Mock(day=DAY,bounds=self.bounds,targets=(NORMALIZED_TARGET,))
+        catalog.window.return_value = StoredSeriesWindow(
+            NORMALIZED_TARGET,"quote","fixture",(point,),None)
+        figure = build_stored_indicator_figure(catalog,overlay,NORMALIZED_TARGET,theme="light")
+        self.assertEqual(tuple(figure.data[0].y),(2.0,))
+        self.assertEqual(figure.data[0].mode,"markers")
+        self.assertEqual(tuple(figure.data[0].x),("2026-11-27T09:36:00",))
+        self.assertEqual(figure.layout.yaxis.ticksuffix,"%")
+        self.assertEqual(figure.layout.template.layout.paper_bgcolor,"white")
+
+    def test_stored_plot_callback_selection_seek_and_default_viewer(self):
+        catalog = self.catalog(self.candle())
+        controller = dashboard.make_controller()
+        app = create_quote_dashboard(controller,indicator_session_bounds=dashboard.BOUNDS,
+                                     stored_indicator_catalog=catalog)
+        client = app.server.test_client()
+        layout = client.get("/_dash-layout")
+        self.addCleanup(layout.close)
+        tree = layout.get_json()
+        selected = dashboard.find_component(tree,"stored-indicator-plot-target")
+        self.assertEqual(selected["value"],REGULAR_VOLUME_TARGET)
+        self.assertEqual(len(selected["options"]),4)
+        callback = app.callback_map["stored-indicator-plot.figure"]
+        values = {"replay-clock":"fixture","membership-selected-symbol":"AAA",
+                  "indicator-rolling-seconds":60,
+                  "stored-indicator-plot-target":OVERNIGHT_TURNOVER_TARGET,
+                  "theme-preference":"dark"}
+
+        def refresh(trigger):
+            response = client.post("/_dash-update-component",json={
+                "output":"stored-indicator-plot.figure",
+                "outputs":{"id":"stored-indicator-plot","property":"figure"},
+                "changedPropIds":[trigger],
+                "inputs":[dict(item,value=values[item["id"]]) for item in callback["inputs"]],
+                "state":[],
+            })
+            self.addCleanup(response.close)
+            self.assertEqual(response.status_code,200)
+            return response.get_json()["response"]["stored-indicator-plot"]["figure"]
+
+        figure = refresh("stored-indicator-plot-target.value")
+        self.assertEqual(figure["data"][0]["y"][-1],10)
+        controller.seek(at(9,34))
+        figure = refresh("replay-clock.children")
+        self.assertEqual(figure["data"],[])
+        controller.select_overlay_symbol("BBB")
+        values["membership-selected-symbol"]="BBB"
+        figure = refresh("membership-selected-symbol.data")
+        self.assertEqual(figure["data"],[])
+        self.assertIn("No stored series",figure["layout"]["annotations"][0]["text"])
+        default = create_quote_dashboard(dashboard.make_controller(),
+                                         indicator_session_bounds=dashboard.BOUNDS)
+        self.assertNotIn("stored-indicator-plot.figure",default.callback_map)
 
     def test_cli_explicit_historical_only_attachment(self):
         args = parse_args(["journal.sqlite3","--overlay-symbol","AAA",

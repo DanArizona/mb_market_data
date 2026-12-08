@@ -289,3 +289,17 @@
 .indicator-full-details-body {
   margin-top: 0.65rem;
 }
+
+.stored-indicator-plot-selector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.2rem;
+  margin: 0.65rem 0 0.4rem;
+  font-size: 0.82rem;
+}
+.stored-indicator-plot-selector label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  cursor: pointer;
+}

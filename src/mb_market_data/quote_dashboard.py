@@ -1102,6 +1102,9 @@ def create_quote_dashboard(
                                        id="stored-indicator-context"))
         return children
 
+    if stored_indicator_catalog is not None:
+        from mb_market_data.overlay_stored_indicator_view import stored_plot_panel
+
     app = Dash(
         __name__,
         title="MasterBot Market State",
@@ -1750,6 +1753,9 @@ def create_quote_dashboard(
                                         className="indicator-panel",
                                         **{"aria-label": "Volume indicators for the displayed chart symbol"},
                                     ),
+                                    *([stored_plot_panel(html,dcc,stored_indicator_catalog,
+                                                         replay.observation_overlay)]
+                                      if stored_indicator_catalog is not None else []),
                                 ],
                             ),
                             dcc.Tab(
@@ -2616,6 +2622,41 @@ def create_quote_dashboard(
             if type(rolling_seconds) is not int or rolling_seconds not in ROLLING_SECONDS_OPTIONS:
                 return no_update
             return indicator_children(overlay, rolling_seconds)
+
+        if stored_indicator_catalog is not None:
+            @app.callback(
+                Output("stored-indicator-plot", "figure"),
+                Input("replay-clock", "children"),
+                Input("membership-selected-symbol", "data"),
+                Input("indicator-rolling-seconds", "value"),
+                Input("stored-indicator-plot-target", "value"),
+                Input("theme-preference", "data"),
+                *([Input("historical-session-key","data")] if historical_sessions is not None else []),
+            )
+            def update_stored_indicator_plot(
+                _clock, selected_symbol, rolling_seconds, target, theme, *_historical,
+            ):
+                from mb_market_data.overlay_stored_indicator_view import build_stored_indicator_figure
+                overlay = controller.snapshot().observation_overlay
+                if (overlay is not None
+                        and set(ctx.triggered_prop_ids)=={"membership-selected-symbol.data"}
+                        and selected_symbol != overlay.symbol):
+                    return no_update
+                if type(rolling_seconds) is not int or rolling_seconds not in ROLLING_SECONDS_OPTIONS:
+                    return no_update
+                try:
+                    return build_stored_indicator_figure(
+                        stored_indicator_catalog,overlay,target,rolling_seconds=rolling_seconds,
+                        theme="light" if theme=="light" else "dark",
+                    )
+                except (OSError,ValueError,sqlite3.DatabaseError) as error:
+                    import plotly.graph_objects as go
+                    fig = go.Figure()
+                    fig.update_layout(template="plotly_white" if theme=="light" else "plotly_dark",
+                                      height=360)
+                    fig.add_annotation(text="Stored indicator attachment: "+str(error),
+                        x=.5,y=.5,xref="paper",yref="paper",showarrow=False)
+                    return fig
 
         @app.callback(
             Output("observation-overlay-reference", "data"),

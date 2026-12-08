@@ -381,3 +381,34 @@ quote generation for the same day is optional and not yet generated/
 confirmed for December 4; the existing live-pilot file is deliberately
 not a completed offline source. No collection, provider, production,
 or existing database modifications.
+
+## December 8 — Step 6A acceptance and Step 6B first stored indicator plot
+
+MasterBot reported 578/578 tests PASS at `84698a1` in 16.565 s, no
+failures/errors/skips, provider calls or production changes. Desktop
+Historical Overlay attached the first completed December 4 candle
+generation and displayed matching calculated/stored #2–5 closing values
+for MSFT, INTC and NVDA. NVDA seek to 13:00 ET matched #2 0.0668750445%,
+#3 135,300,281 shares, #4 0.56031922%, #5 1.1181942x. December 3 showed
+no attached stored generation; returning to December 4 restored the
+correct stored results. Step 6A complete.
+
+Step 6B candidate: a separate optional plot panel on the Indicators tab,
+single indicator selector populated only from explicitly attached targets
+(default #3 if available). Do not alter Charts tab or existing calculated
+summary. Plot stored publications only through the actual historical
+cursor; regular-session ET date axis, cursor marker, one unit per plot,
+#1 fraction converted to percent to agree with the calculated display.
+Candle series use step lines, with clearly marked display-only held
+endpoints and no new persisted points. Null publications break the curve;
+quote-series indicators use actual sample markers without cursor extension.
+Hover retains quality, actual publication timestamp, data-through timestamp,
+tier and reason. Missing symbol/date/window gives an explicit no-data
+message, no substitution or recalculation. Use existing theme preference
+and separate callback, with no selector reset on seek. Existing default
+viewer unchanged without an attachment. Four tests added (582 expected),
+not executed yet: stored prefix/held endpoint, missing/date/window
+isolation, quote percent units and real callback selection/seek. Desktop
+visual/playback verification is Step 6C. The same-day completed quote
+generation still needs creation for a full eight-indicator desktop trial.
+No provider calls, production or collector changes.
