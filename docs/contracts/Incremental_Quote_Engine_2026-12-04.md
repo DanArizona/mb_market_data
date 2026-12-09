@@ -488,3 +488,51 @@ static regression verifies both graph scopes share the same SVG rule
 The prior 588-test result was not yet reported; new offline and desktop
 hover verification pending. No production, provider, acquisition or
 persistence changes.
+
+## December 9 — Step 5E live candle change-only materializer candidate
+
+Accepted visualization baseline `920198a`: MasterBot 589/589 regression
+tests PASS (18.172 s), table/definition layout and both chart hover styles
+accepted by operator. Step 6 closed. No promotion to production. Dec 8
+normal collection finished with 16 missing Hot slots only; audit integrity
+ok, replay 11,747 events / 832,628 observations, Nasdaq 60 publications /
+32 symbols, no missing Hot targets, duplicate episodes or failed receipts.
+Dec 9 r0 ready 572 symbols; after-close preparation 535 ready and 37
+unavailable with entirely empty historical sessions, zero unacquired
+sessions. Dec 9 at 09:36 ET collector PID 35912 active on d6cf90e; 4 missing
+Hot slots, Uni/Focus zero, Nasdaq recovered automatically on same PID.
+
+Step 5E begins with the separate MBCL live change-only transactional
+materializer in indicator_live_candle_series.py. Keep sealed MBCS offline
+and existing MBIL quote-pilot formats unchanged. Fixed explicit symbol
+selection for initial qualification; engine still applies all complete
+journal events, evaluates selected affected symbols and every completed
+five-minute boundary. No acquisition or symbol-selection sink. Retain a
+ledger of journal identities, actual local candle/history lookup observations
+including normalized payloads/errors, and clock boundaries. Process journal
+events before input observations before completed boundaries at equal time;
+fail closed on late evidence behind the combined frontier or missed clock
+boundary. Input publication is at actual read-completion observation time,
+not provider receipt/preparation time, including catch-up. Reject future
+receipt, provisional bars, incompatible source/reference and wrong date.
+Reuse versioned engine calculations and existing change-key policy; retain
+quality/provenance changes, suppress repeated equal share statements.
+Explicit candle invalidation records the read error in the ledger and clears
+old input; result reports missing matching candle evidence. New-file-only
+owner, WAL/FULL, 1..64 events per transaction, committed-only as-of reader.
+Failure rolls back disk and poisons owner; do not reuse partial RAM state.
+Eight new offline regressions, 597 expected; authored, not yet run.
+
+Next Step 5E work: connect validated local LiveOHLCVReader/dated history
+lookup and CommittedIndicatorSource in a bounded foreground runner. Merge
+all eligible journal events with local observations and completed boundaries;
+retain the exact journal prefix and stop on late commits behind the combined
+frontier. No retrospectively installed inputs; coalesce unchanged lookup
+payloads, bounded refresh and independent health/status. Test and measure
+synthetic loop before attaching to active collection; OHLCV NO_SELECTION
+means no candle data yet, not zero volume. Initial live pilot will consume
+only evidence already captured by the existing collector; no extra provider
+requests, no change to acquisition cadence or selection. Explicit recovery
+and verification of the saved input/event/point ledger remain Step 5F.
+The new candidate is a storage/causality foundation, not a running service,
+not recovery-qualified, and not an active-session deployment.
