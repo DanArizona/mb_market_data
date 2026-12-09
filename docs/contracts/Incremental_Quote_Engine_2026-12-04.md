@@ -472,3 +472,19 @@ text in the indicator hover. Default viewer without a saved-series
 attachment retains its existing layout and controls. Three new regressions
 (588 expected); execution and actual browser selection/hover verification
 pending. No source database, production or acquisition changes.
+
+### December 8 — Step 6C shared SVG hover correction
+
+Operator visually accepted the table-driven indicator layout, row highlight,
+definition/settings panel, and moved rolling window in `a50ac7c`. Desktop
+screenshots show the stored Range hover remains pale gray in Dark mode
+despite identical Plotly hoverlabel settings. The Charts graph also has
+a scoped SVG fill/stroke override in quote_dashboard.css that the stored
+plot lacked. Extend the same selector group to the stored graph's hover
+path and rect; retain both themes' existing variables, text styling,
+indicator hover content, and all layouts and calculations. One additional
+static regression verifies both graph scopes share the same SVG rule
+(589 expected). This tests stylesheet wiring, not actual browser rendering.
+The prior 588-test result was not yet reported; new offline and desktop
+hover verification pending. No production, provider, acquisition or
+persistence changes.

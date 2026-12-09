@@ -281,6 +281,26 @@ class TestOverlayStoredIndicators(unittest.TestCase):
         self.assertIn(b".indicator-workspace-with-plot",stylesheet.data)
         self.assertIn(b"flex-wrap: wrap",stylesheet.data)
 
+    def test_stored_plot_uses_same_svg_hover_fill_override_as_charts(self):
+        from pathlib import Path
+        import re
+        from mb_market_data.quote_dashboard import ASSETS_DIRECTORY
+        css = (Path(ASSETS_DIRECTORY)/"quote_dashboard.css").read_text(encoding="utf-8")
+        shared = next(
+            (body for selectors,body in re.findall(r"([^{}]+)\{([^{}]+)\}",css)
+             if all(selector in selectors for selector in (
+                 ".overlay-chart .hoverlayer .hovertext path",
+                 ".overlay-chart .hoverlayer .hovertext rect",
+                 "#stored-indicator-plot .hoverlayer .hovertext path",
+                 "#stored-indicator-plot .hoverlayer .hovertext rect"))),
+            None,
+        )
+        self.assertIsNotNone(shared)
+        self.assertIn("fill: var(--overlay-hover-bg) !important",shared)
+        self.assertIn("fill-opacity: 1 !important",shared)
+        self.assertIn("stroke: var(--overlay-hover-border) !important",shared)
+        self.assertIn("stroke-width: 1px !important",shared)
+
     def test_plot_hover_matches_price_chart_in_both_themes(self):
         from mb_market_data.observation_overlay_view import overlay_hoverlabel
         catalog = self.catalog(self.candle())

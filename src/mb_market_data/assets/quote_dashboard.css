@@ -723,8 +723,12 @@ h1 {
   fill-opacity: 0.55 !important;
 }
 
+/* Plotly's SVG hover fill must be overridden for both chart surfaces.
+   Layout hoverlabel alone does not preserve the intended alpha on every trace. */
 .overlay-chart .hoverlayer .hovertext path,
-.overlay-chart .hoverlayer .hovertext rect {
+.overlay-chart .hoverlayer .hovertext rect,
+#stored-indicator-plot .hoverlayer .hovertext path,
+#stored-indicator-plot .hoverlayer .hovertext rect {
   fill: var(--overlay-hover-bg) !important;
   fill-opacity: 1 !important;
   stroke: var(--overlay-hover-border) !important;
