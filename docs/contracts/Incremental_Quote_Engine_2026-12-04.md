@@ -536,3 +536,50 @@ requests, no change to acquisition cadence or selection. Explicit recovery
 and verification of the saved input/event/point ledger remain Step 5F.
 The new candidate is a storage/causality foundation, not a running service,
 not recovery-qualified, and not an active-session deployment.
+
+### December 9 — Step 5E.1 PASS and continuous-worker candidate
+
+MasterBot verified 597/597 workspace tests PASS (18.659 s, no errors,
+failures or skips) at `8eeadfb`; no provider or production changes.
+Step 5E.1 storage/transaction foundation accepted. Step 5E.2 candidate
+adds independent foreground `probes/run_live_candle_indicator_series.py`.
+Require exact matched daily plan and its configured live OHLCV evidence
+root, explicit 1–3 symbols, distinct run ID and --live; plan-only default,
+read-only --inspect-db. Outputs restricted to isolated checkout outside
+daily data, exclusive new database/status, OS lock. Ctrl+C stops this
+experiment only. No restart/resume of a retained database yet.
+
+Use the existing bounded CommittedIndicatorSource, delayed 10 seconds,
+16 source events/read. Release source transaction before derived writes.
+Merge actual local lookup observations and clock boundaries into this
+prefix. When a source batch is truncated, withhold local events at its
+last timestamp until a later journal batch establishes completeness
+through that instant; drained batches permit inclusive cutoff. Equal-time
+journal events precede observed inputs, then completed boundary. Preserve
+original source order, reject late commits behind source/combined frontier.
+Append bounded batches with actual processing timestamps; fail closed on
+integrity/persistence errors, retry source BUSY/locked only. Report durable
+derived counts rather than possibly advanced RAM after rollback.
+
+Read local saved OHLCV for explicitly selected active symbols every two
+seconds after prior read completion, rotate one history lookup every
+15 seconds (three symbols means at least 45 seconds between readings
+of a particular symbol). Only refresh when caught up, never backfill
+previous availability. Record each distinct observed payload/error with
+read-completion timestamp, including missing/invalid evidence; suppress
+identical reads but retain changes followed by reversals. Bound pending
+changes at 128. Reuse LiveOHLCVReader's immutable-bundle validation and
+memoization (same path assumed immutable), no provider client or
+selection sink. History must match schedule and have been prepared by
+observation. Finish local refresh after close+60s; drain at close+120s
+with explicit close+10min failure deadline. No claim of raw journal
+completeness, atomic multi-series inspect snapshot, hard resource limit,
+or complete OHLCV coverage. Fixed small scope is qualification only.
+
+Eight new synthetic tests (605 expected) cover split same-time journal
+batches, inconsistent/late source events, observed-time and deduplicated
+inputs, rotating history and future preparation, clock-only stale
+transition, busy retry/close drain, nonmutating plan/inspect. Tests authored,
+not yet executed. Next verify full suite and inspect actual plan-only
+binding before any live attachment. Production collector and accepted
+GUI unchanged. Step 5F explicit verified recovery remains pending.

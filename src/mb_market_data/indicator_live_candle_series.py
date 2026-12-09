@@ -302,11 +302,16 @@ class LiveCandleSeriesReader:
 
     def summary(self):
         with closing(_reader(self.path)) as db:
-            events,candidates,points = db.execute(
-                "SELECT COUNT(*),COALESCE(SUM(candidate_points),0),COALESCE(SUM(point_count),0) FROM events"
+            events,candidates,points,journal,inputs,boundaries,last = db.execute(
+                "SELECT COUNT(*),COALESCE(SUM(candidate_points),0),COALESCE(SUM(point_count),0),"
+                "COALESCE(SUM(kind IN ('membership','quote')),0),"
+                "COALESCE(SUM(kind='input'),0),COALESCE(SUM(kind='boundary'),0),"
+                "MAX(evaluated_us) FROM events"
             ).fetchone()
             return {"events":events,"candidate_points":candidates,"points":points,
-                    "suppressed_points":candidates-points}
+                    "suppressed_points":candidates-points,"journal_events":journal,
+                    "input_events":inputs,"boundary_events":boundaries,
+                    "last_evaluated_at_utc":_time(last).isoformat() if last is not None else None}
 
     def iter_series(self,symbol,target,*,start=None,end=None,latest=False):
         if target not in VOLUME_TARGETS:
