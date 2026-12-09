@@ -177,3 +177,55 @@ full-session polling audit, quote-based historical median, or strategy
 qualification is established. A response from Schwab API support is pending;
 Massive remains deferred. No additional live checks are required for this
 initial increment. No changes to main or running collection are required.
+
+
+## December 9 — Schwab Trader API Support clarification (reply dated December 2, 2026)
+
+The operator supplied the technical response from Schwab Trader API Support
+(traderapi@schwab.com). The following preserves the substantive answers
+as provider-reported semantics, not an independently measured guarantee:
+
+1. Quotes `totalVolume` is cumulative reported shares traded throughout
+   the trading day, including premarket and postmarket activity and
+   fractional shares. It resets to zero at approximately 03:30 ET.
+   Subtracting a near-opening counter from a later counter need not
+   reproduce cumulative regular-session PriceHistory candle volume.
+2. `extended.totalVolume` is returned with extended fields but often
+   reports zero despite extended-hours activity. Its exact calculation,
+   reporting and reset behavior are undocumented through Trader API.
+3. Intraday PriceHistory candles report qualifying interval volume.
+   Schwab states that historical intraday OHLCV requires full-lot activity
+   and excludes odd-lot activity from candle volume. Complete trade-condition
+   filtering (off-exchange, dark-pool, late, corrected and other specially
+   reported trades) is not documented.
+4. Daily historical volume and summed intraday historical volume need
+   not reconcile, including differences in auction activity and eligible
+   trades.
+5. Schwab does not identify a separate real-time field guaranteed to
+   reproduce cumulative PriceHistory candle volume exactly; it recommends
+   aggregating applicable candles when consistency with historical
+   five-minute candles is required.
+
+This supersedes the earlier unresolved question of whether the quote and
+candle volume measures are intended to be identical. It does not explain
+every observed numerical discrepancy or establish exact provider field
+timing or open/high/low session scope. The approximate 03:30 reset cannot
+establish midnight-to-open volume. Do not infer fractional-volume
+representation from the existing integer journal fields; that is a
+separate deferred input-contract diagnostic.
+
+Retain the current eight indicator definitions: #2–#5 use completed
+five-minute candle volume; #5 uses matching intraday-derived historical
+references. #1 remains explicitly experimental, comparing the rolling
+quote-counter increase with an intraday-candle-derived daily median.
+#3a/#4a remain separately labeled experimental quote-counter calculations,
+not substitutes for #3/#4. No automatic conversion, scaling correction,
+or hybrid reconstruction of candle volume is authorized. #6–#8 remain
+on their existing experimental quote-price basis.
+
+Operator direction: continue the current plan. Step 7 will determine
+practical OHLCV coverage from measured acquisition performance and
+application needs. Revisit Massive real-time aggregate streaming if
+Schwab's single-symbol PriceHistory access proves insufficient.
+No subscription, provider switch, request-budget change, or production
+deployment is approved by this decision.

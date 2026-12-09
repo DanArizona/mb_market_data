@@ -583,3 +583,33 @@ transition, busy retry/close drain, nonmutating plan/inspect. Tests authored,
 not yet executed. Next verify full suite and inspect actual plan-only
 binding before any live attachment. Production collector and accepted
 GUI unchanged. Step 5F explicit verified recovery remains pending.
+
+
+### December 9 — Step 5E.3 PASS, live pilot attached, provider volume clarification
+
+MasterBot verified 605/605 tests PASS (19.042 s, no failures/errors/skips)
+at `8edad85`. Plan-only attachment verified December 9's exact journal,
+configured overlay_ohlcv_live evidence root, INTC/MSFT/NVDA selection and
+new isolated output/indicator-live-candle-qa/2026-12-09/pilot1.sqlite3.
+Operator launched pilot1 explicitly with --live. Catch-up began at
+16/796 eligible journal events, then FOLLOWING at 799/799 with zero
+backlog. Later receipt: FOLLOWING 943/943, 21 persisted points, zero
+backlog/pending input changes, 429 candle lookups and 18 history lookups.
+These lookup counts are local reads, not API requests. No numerical
+candle-based result or complete-day operation established by these
+receipts. The earlier OHLCV owner reported NO_SELECTION. Do not infer
+current owner/pilot liveness or numeric availability from old status.
+Step 5E.4 remains open for concurrent readback, observed numeric changes
+and current polling health. Existing selected-symbol acquisition is
+sufficient for a small attended trial; broader scheduling is Step 7.
+Step 5F recovery remains pending.
+
+Operator supplied Schwab Trader API Support reply dated December 2:
+quote totalVolume includes reported extended-hours and fractional-share
+activity, resets approximately 03:30 ET; historical intraday PriceHistory
+volume has a distinct full-lot/qualifying-trade basis. No guaranteed
+real-time field reproduces the candle sums. Full technical summary in
+Quote_Volume_Basis_Investigation_2026-11-30.md. Preserve separate bases
+and existing eight definitions; operator wishes to continue current
+plan and revisit Massive if performance warrants. Documentation only;
+no code, live-process, data, authentication, or request-budget changes.
