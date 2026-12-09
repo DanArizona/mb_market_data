@@ -223,8 +223,8 @@ class TestOverlayStoredIndicators(unittest.TestCase):
         self.addCleanup(layout.close)
         tree = layout.get_json()
         selected = dashboard.find_component(tree,"stored-indicator-plot-target")
-        self.assertEqual(selected["value"],REGULAR_VOLUME_TARGET)
-        self.assertEqual(len(selected["options"]),4)
+        self.assertEqual(selected["data"],REGULAR_VOLUME_TARGET)
+        self.assertNotIn("options",selected)
         callback = app.callback_map["stored-indicator-plot.figure"]
         values = {"replay-clock":"fixture","membership-selected-symbol":"AAA",
                   "indicator-rolling-seconds":60,
@@ -243,7 +243,7 @@ class TestOverlayStoredIndicators(unittest.TestCase):
             self.assertEqual(response.status_code,200)
             return response.get_json()["response"]["stored-indicator-plot"]["figure"]
 
-        figure = refresh("stored-indicator-plot-target.value")
+        figure = refresh("stored-indicator-plot-target.data")
         self.assertEqual(figure["data"][0]["y"][-1],10)
         controller.seek(at(9,34))
         figure = refresh("replay-clock.children")
@@ -280,6 +280,85 @@ class TestOverlayStoredIndicators(unittest.TestCase):
         self.assertEqual(stylesheet.status_code,200)
         self.assertIn(b".indicator-workspace-with-plot",stylesheet.data)
         self.assertIn(b"flex-wrap: wrap",stylesheet.data)
+
+    def test_plot_hover_matches_price_chart_in_both_themes(self):
+        from mb_market_data.observation_overlay_view import overlay_hoverlabel
+        catalog = self.catalog(self.candle())
+        overlay = dashboard.make_controller().snapshot().observation_overlay
+        for theme in ("dark","light"):
+            figure = build_stored_indicator_figure(catalog,overlay,REGULAR_VOLUME_TARGET,theme=theme)
+            self.assertEqual(figure.layout.hoverlabel.to_plotly_json(),overlay_hoverlabel(theme))
+            self.assertIn("Published:",figure.data[0].hovertemplate)
+            self.assertIn("Data through:",figure.data[0].hovertemplate)
+
+    def test_table_selection_keeps_existing_columns_and_auxiliary_rows(self):
+        from mb_market_data.overlay_stored_indicator_view import ROW_TARGETS
+        catalog = self.catalog(self.candle(),self.quote())
+        app = create_quote_dashboard(dashboard.make_controller(),
+                                     indicator_session_bounds=dashboard.BOUNDS,
+                                     stored_indicator_catalog=catalog)
+        client = app.server.test_client()
+        response = client.get("/_dash-layout")
+        self.addCleanup(response.close)
+        tree = response.get_json()
+        for table_id,keys in (("indicator-summary-table",tuple(str(i) for i in range(1,9))),
+                              ("indicator-auxiliary-summary-table",("3a","4a","1-raw"))):
+            table = dashboard.find_component(tree,table_id)
+            body = table["children"][1]["props"]["children"]
+            self.assertEqual(len(body),len(keys))
+            for row,key in zip(body,keys):
+                self.assertEqual(row["props"]["data-indicator-target"],ROW_TARGETS[key])
+                cells = row["props"]["children"]
+                self.assertEqual(len(cells),5)
+                button = cells[1]["props"]["children"]
+                self.assertEqual(button["type"],"Button")
+                self.assertEqual(button["props"]["type"],"button")
+        script = client.get("/assets/indicator_table_selection.js")
+        self.addCleanup(script.close)
+        self.assertEqual(script.status_code,200)
+        self.assertIn(b'set_props("stored-indicator-plot-target"',script.data)
+        self.assertIn(b'indicator-row-selected',script.data)
+        self.assertEqual(response.data.count(b'"id":"indicator-rolling-seconds"'),1)
+        self.assertEqual(dashboard.find_component(tree,"stored-indicator-rolling-settings")["style"],
+                         {"display":"none"})
+
+    def test_definition_callback_moves_contextual_settings_and_handles_missing_targets(self):
+        from mb_market_data.overlay_stored_indicator_view import AUX_VOLUME
+        catalog = self.catalog(self.candle(),self.quote())
+        app = create_quote_dashboard(dashboard.make_controller(),
+                                     indicator_session_bounds=dashboard.BOUNDS,
+                                     stored_indicator_catalog=catalog)
+        client = app.server.test_client()
+        key,callback = next((k,v) for k,v in app.callback_map.items()
+            if isinstance(v["output"],list) and any(
+                o.component_id=="stored-indicator-definition" for o in v["output"]))
+        def select(target,seconds=60):
+            response = client.post("/_dash-update-component",json={
+                "output":key,
+                "outputs":[{"id":o.component_id,"property":o.component_property} for o in callback["output"]],
+                "changedPropIds":["stored-indicator-plot-target.data"],
+                "inputs":[dict(i,value=target if i["id"]=="stored-indicator-plot-target" else seconds)
+                          for i in callback["inputs"]],
+                "state":[],
+            })
+            self.addCleanup(response.close)
+            self.assertEqual(response.status_code,200)
+            return response.get_json()["response"]
+        rolling = select(NORMALIZED_TARGET,30)
+        self.assertEqual(rolling["stored-indicator-rolling-settings"]["style"],{"display":"block"})
+        self.assertIn("M₃₀",dashboard.find_component(rolling,"stored-indicator-equation")["children"])
+        self.assertIn("stored rolling window",dashboard.find_component(
+            rolling,"stored-indicator-definition-note")["children"])
+        relative = select(VOLUME_TARGETS[-1])
+        self.assertEqual(relative["stored-indicator-rolling-settings"]["style"],{"display":"none"})
+        self.assertIn("M₃₀(t)",dashboard.find_component(relative,"stored-indicator-equation")["children"])
+        missing = select(AUX_VOLUME)
+        self.assertIn("No stored generation",dashboard.find_component(
+            missing,"stored-indicator-definition-note")["children"])
+        overlay = dashboard.make_controller().snapshot().observation_overlay
+        figure = build_stored_indicator_figure(catalog,overlay,AUX_VOLUME)
+        self.assertFalse(figure.data)
+        self.assertIn("No attached generation",figure.layout.annotations[0].text)
 
     def test_cli_explicit_historical_only_attachment(self):
         args = parse_args(["journal.sqlite3","--overlay-symbol","AAA",

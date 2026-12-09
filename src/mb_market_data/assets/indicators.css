@@ -290,20 +290,6 @@
   margin-top: 0.65rem;
 }
 
-.stored-indicator-plot-selector {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem 1.2rem;
-  margin: 0.65rem 0 0.4rem;
-  font-size: 0.82rem;
-}
-.stored-indicator-plot-selector label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  cursor: pointer;
-}
-
 /* Allow the snapshot and selected plot to share the horizontal workspace
    when there is room. Wrap at the actual available width, not screen size. */
 .indicator-workspace-with-plot {
@@ -332,3 +318,46 @@
   overflow-x: auto;
   overflow-wrap: anywhere;
 }
+
+/* Keep the existing compact table's geometry; its rows double as plot
+   selectors. The nested native button makes keyboard selection accessible. */
+.indicator-selectable-row { cursor: pointer; }
+.indicator-selectable-row:hover > td { background: var(--surface-raised); }
+.indicator-selectable-row.indicator-row-selected > td { background: var(--sea-soft); }
+.indicator-selectable-row.indicator-row-selected > td:first-child {
+  box-shadow: inset 2px 0 var(--sea);
+}
+.indicator-summary-table .indicator-row-select {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.indicator-summary-table .indicator-row-select:hover { filter: none; }
+.indicator-summary-table .indicator-row-select:focus-visible {
+  outline: 2px solid var(--sea);
+  outline-offset: 2px;
+}
+.stored-indicator-definition-panel {
+  border-top: 1px solid var(--line);
+  padding-top: 0.85rem;
+  margin-top: 0.35rem;
+}
+.stored-indicator-definition-panel h3 {
+  font-size: 0.95rem;
+  margin: 0.65rem 0 0.3rem;
+}
+.stored-indicator-equation {
+  margin: 0.5rem 0;
+  font: 600 1rem ui-monospace, Consolas, monospace;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.stored-indicator-definition-panel .indicator-inputs { margin-top: 0.65rem; }
+.stored-indicator-settings { margin-top: 0.85rem; font-size: 0.82rem; }
+.stored-indicator-settings label { cursor: pointer; }

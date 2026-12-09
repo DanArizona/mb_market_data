@@ -148,6 +148,11 @@ class StoredIndicatorCatalog:
         return tuple(t for t in TARGET_ORDER if t in self._targets)
 
     @property
+    def rolling_seconds(self):
+        quote = self._attachments.get("quote")
+        return quote.config["rolling_seconds"] if quote is not None else None
+
+    @property
     def descriptions(self):
         return tuple(
             f"{kind} · {a.reader.path.name} · {a.generation[:12]} · {a.config['reference_policy']}"

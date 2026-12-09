@@ -1039,6 +1039,25 @@ def resolve_overlay_time_viewport(
     return {**identity, "mode": mode, "range": [item.isoformat() for item in current]}
 
 
+def overlay_hoverlabel(theme: str) -> dict[str, Any]:
+    """Shared translucent chart hover styling for the selected workspace theme."""
+    return (
+        {
+            "bgcolor": "rgba(246,248,250,0.50)",
+            "bordercolor": "#708091",
+            "font": {"color": "#172431", "size": 13},
+            "align": "left",
+        }
+        if theme == "light"
+        else {
+            "bgcolor": "rgba(20,30,40,0.38)",
+            "bordercolor": "#8797a6",
+            "font": {"color": "#eef7ff", "size": 13},
+            "align": "left",
+        }
+    )
+
+
 def build_observation_overlay_figure(
     overlay: ObservationOverlayData,
     *,
@@ -1547,21 +1566,7 @@ def build_observation_overlay_figure(
         col=1,
     )
 
-    hoverlabel = (
-        {
-            "bgcolor": "rgba(246,248,250,0.50)",
-            "bordercolor": "#708091",
-            "font": {"color": "#172431", "size": 13},
-            "align": "left",
-        }
-        if theme == "light"
-        else {
-            "bgcolor": "rgba(20,30,40,0.38)",
-            "bordercolor": "#8797a6",
-            "font": {"color": "#eef7ff", "size": 13},
-            "align": "left",
-        }
-    )
+    hoverlabel = overlay_hoverlabel(theme)
     layout_options: dict[str, Any] = {
         "template": "plotly_white" if theme == "light" else "plotly_dark",
         "paper_bgcolor": "rgba(0,0,0,0)",

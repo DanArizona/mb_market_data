@@ -1131,7 +1131,8 @@ def create_quote_dashboard(
             )
             if overlay is not None else None
         )
-        children = volume_indicator_children(html, snapshot, live_mode=live_mode)
+        children = volume_indicator_children(html, snapshot, live_mode=live_mode,
+                                             selectable=stored_indicator_catalog is not None)
         if stored_indicator_catalog is not None:
             from mb_market_data.overlay_stored_indicators import stored_indicator_summary
             try:
@@ -1143,7 +1144,7 @@ def create_quote_dashboard(
         return children
 
     if stored_indicator_catalog is not None:
-        from mb_market_data.overlay_stored_indicator_view import stored_plot_panel
+        from mb_market_data.overlay_stored_indicator_view import stored_plot_panel, default_plot_target
 
     app = Dash(
         __name__,
@@ -1280,6 +1281,9 @@ def create_quote_dashboard(
                 data="dark",
                 storage_type="local",
             ),
+            *([dcc.Store(id="stored-indicator-plot-target",
+                         data=default_plot_target(stored_indicator_catalog))]
+              if stored_indicator_catalog is not None else []),
             dcc.Store(id="observation-overlay-reference"),
             dcc.Store(id="observation-overlay-reference-mode", data=False),
             dcc.Store(id="observation-overlay-viewport"),
@@ -1781,7 +1785,7 @@ def create_quote_dashboard(
                                 children=[
                                     html.Div([
                                         html.Div([
-                                            html.Div([
+                                            *([html.Div([
                                                 html.Label("Indicator #1 rolling window (seconds)", htmlFor="indicator-rolling-seconds"),
                                                 dcc.RadioItems(
                                                     id="indicator-rolling-seconds",
@@ -1789,7 +1793,7 @@ def create_quote_dashboard(
                                                     value=DEFAULT_ROLLING_SECONDS, inline=True,
                                                     labelStyle={"marginRight": "1rem"},
                                                 ),
-                                            ], className="indicator-panel"),
+                                            ], className="indicator-panel")] if stored_indicator_catalog is None else []),
                                             html.Section(
                                                 indicator_children(replay.observation_overlay),
                                                 id="indicators-panel",
@@ -2704,14 +2708,16 @@ def create_quote_dashboard(
                 Input("replay-clock", "children"),
                 Input("membership-selected-symbol", "data"),
                 Input("indicator-rolling-seconds", "value"),
-                Input("stored-indicator-plot-target", "value"),
+                Input("stored-indicator-plot-target", "data"),
                 Input("theme-preference", "data"),
                 *([Input("historical-session-key","data")] if historical_sessions is not None else []),
             )
             def update_stored_indicator_plot(
                 _clock, selected_symbol, rolling_seconds, target, theme, *_historical,
             ):
-                from mb_market_data.overlay_stored_indicator_view import build_stored_indicator_figure
+                from mb_market_data.overlay_stored_indicator_view import build_stored_indicator_figure, LABELS
+                if not isinstance(target,str) or target not in LABELS:
+                    return no_update
                 overlay = controller.snapshot().observation_overlay
                 if (overlay is not None
                         and set(ctx.triggered_prop_ids)=={"membership-selected-symbol.data"}
@@ -2732,6 +2738,23 @@ def create_quote_dashboard(
                     fig.add_annotation(text="Stored indicator attachment: "+str(error),
                         x=.5,y=.5,xref="paper",yref="paper",showarrow=False)
                     return fig
+
+            @app.callback(
+                Output("stored-indicator-definition","children"),
+                Output("stored-indicator-rolling-settings","style"),
+                Input("stored-indicator-plot-target","data"),
+                Input("indicator-rolling-seconds","value"),
+            )
+            def update_stored_indicator_definition(target,rolling_seconds):
+                from mb_market_data.overlay_stored_indicator_view import (
+                    DEFINITIONS, stored_definition_children, rolling_settings_style,
+                )
+                if (not isinstance(target,str) or target not in DEFINITIONS
+                        or type(rolling_seconds) is not int
+                        or rolling_seconds not in ROLLING_SECONDS_OPTIONS):
+                    return no_update,no_update
+                return (stored_definition_children(html,stored_indicator_catalog,target,rolling_seconds),
+                        rolling_settings_style(target))
 
         @app.callback(
             Output("observation-overlay-reference", "data"),

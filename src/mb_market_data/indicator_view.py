@@ -419,10 +419,12 @@ def _snapshot_text(snapshot, rows, *, live_mode):
     return "\n".join(lines)
 
 
-def _compact_summary(html, snapshot, *, live_mode):
+def _compact_summary(html, snapshot, *, live_mode, selectable=False):
     from dash import dcc
 
     rows = _summary_rows(snapshot)
+    if selectable:
+        from .overlay_stored_indicator_view import ROW_TARGETS
 
     def table_row(row):
         key, title, result, percent, multiple, experimental = row
@@ -432,9 +434,17 @@ def _compact_summary(html, snapshot, *, live_mode):
         value = _result_value_text(result, percent=percent, multiple=multiple)
         if result and result.unit == "shares" and result.value is not None:
             value += " shares"
+        label = title + (" (exp.)" if experimental else "")
+        target = ROW_TARGETS.get(key) if selectable else None
+        row_props = ({"className":"indicator-selectable-row","data-indicator-target":target}
+                     if target is not None else {})
+        name = (html.Button(label,type="button",className="indicator-row-select",
+                            title="Select this indicator for the plot",
+                            **{"aria-pressed":"false"})
+                if target is not None else label)
         return html.Tr([
             html.Td(key),
-            html.Td(title + (" (exp.)" if experimental else "")),
+            html.Td(name),
             html.Td(value, id=f"indicator-summary-{key}-value", className="indicator-summary-number"),
             html.Td(html.Span(STATUS_LABELS.get(status, status),
                               id=f"indicator-summary-{key}-status",
@@ -443,7 +453,7 @@ def _compact_summary(html, snapshot, *, live_mode):
             html.Td(through.astimezone(ET).strftime("%H:%M:%S") if through else "—",
                     id=f"indicator-summary-{key}-through", className="indicator-summary-boundary",
                     title=_quote_receipt(through)),
-        ])
+        ],**row_props)
 
     def table(data, table_id):
         return html.Table([
@@ -476,6 +486,7 @@ def _compact_summary(html, snapshot, *, live_mode):
 
 def volume_indicator_children(
     html: Any, snapshot: VolumeIndicatorSnapshot | None, *, live_mode: bool = False,
+    selectable: bool = False,
 ) -> list[Any]:
     """Render one coherent selected-symbol result generation."""
     if snapshot is None:
@@ -641,7 +652,7 @@ def volume_indicator_children(
     ]
     return [
         *heading,
-        _compact_summary(html, snapshot, live_mode=live_mode),
+        _compact_summary(html, snapshot, live_mode=live_mode, selectable=selectable),
         html.Details([
             html.Summary("Detailed calculations and source evidence"),
             html.Div(detail_children, className="indicator-full-details-body"),

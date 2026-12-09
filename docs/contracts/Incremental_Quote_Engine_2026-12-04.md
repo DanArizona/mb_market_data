@@ -440,3 +440,35 @@ No plot mathematics, storage or price chart changes. Three additional
 tests (585 expected); offline and subsequent desktop confirmation pending.
 Step 6C remains open for these refinements and the matching completed
 quote-series attachment needed for the other four indicator plots.
+
+## December 8 — Step 6C table-driven indicator selection and definition panel
+
+MasterBot confirmed 585/585 regressions PASS in 17.728 s at `439e8c6`.
+Desktop accepted the compact side-by-side layout, tier-filtered Find,
+shared symbol selection, and dark/light themes. The December 4 N60 quote
+generation `2026-12-04-N60-20261209T020440-ae3d784d.sqlite3` completed
+with 597 symbols, 2,985 series, 2,498,905 points, 113,549,312 bytes,
+110.139 s, all row digests verified, source unchanged. Generation SHA-256
+`1bfd67c70d3f448fcd4f34a09cff7867ffe620b67d99f25a543994b0f9f2c3ed`.
+Both explicit databases attached on desktop; the operator demonstrated
+a quote-based Range plot for EVRL and requested removal of the crowded
+radio selector, row-based selection, a concise indicator definition and
+settings beneath the graph, and Charts-style hover formatting.
+
+Candidate keeps the compact summary's five columns and auxiliary rows.
+Clickable rows and keyboard-activatable inline buttons update one
+client Store; a delegated asset listener follows replaced rows and
+highlights the selection from the definition panel. Preserve the selection
+through symbol/replay/date changes. Keep all table rows selectable,
+including auxiliary #3a/#4a which have no persisted series; show the
+definition and explicit no-generation message rather than substituting
+calculated data. Move the existing rolling-window control below the plot,
+show only for #1 or #1 raw, and leave it mounted when hidden. Fixed
+parameters and formula text are presentation metadata; no computation
+or storage definition changes. A mismatched window updates the
+calculated snapshot but cannot change the stored series. Both graphs
+share the exact translucent hover-label styling; wrap long reason
+text in the indicator hover. Default viewer without a saved-series
+attachment retains its existing layout and controls. Three new regressions
+(588 expected); execution and actual browser selection/hover verification
+pending. No source database, production or acquisition changes.
