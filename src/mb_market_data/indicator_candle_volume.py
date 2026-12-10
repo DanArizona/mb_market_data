@@ -16,7 +16,8 @@ from .indicator_core import (
     calculate_regular_session_volume,
 )
 from .observation_overlay import ET, OHLCV_INTERVAL, ObservationOverlayOHLCVCache
-from .indicator_inputs import CandleInputSnapshot
+from .indicator_inputs import CandleInputBar, CandleInputSnapshot
+from .reported_volume import MICROSHARES_PER_SHARE
 
 
 def _utc(value: datetime) -> datetime:
@@ -51,6 +52,7 @@ class CumulativeCandleVolume:
     prefix_volume: tuple[int, ...]
     prefix_count: tuple[int, ...]
     provider: str = "Schwab"
+    volume_scale: int = 1
 
     @classmethod
     def from_cache(
@@ -99,18 +101,21 @@ class CumulativeCandleVolume:
         size = (closing - midnight) // OHLCV_INTERVAL
         volumes = [0] * (size + 1)
         counts = [0] * (size + 1)
+        volume_scale = (MICROSHARES_PER_SHARE if any(isinstance(c, CandleInputBar) for c in candles)
+                        else 1)
         for candle in candles:
             start = _utc(candle.start_et)
             if midnight <= start < closing:
                 index = (start - midnight) // OHLCV_INTERVAL + 1
-                volumes[index] = candle.volume
+                volumes[index] = (candle.volume_micros if isinstance(candle, CandleInputBar)
+                                  else candle.volume * volume_scale)
                 counts[index] = 1
         for index in range(1, size + 1):
             volumes[index] += volumes[index - 1]
             counts[index] += counts[index - 1]
         return cls(symbol, session_date, midnight, opening, closing,
                    request_start, request_end, received, source_id,
-                   tuple(volumes), tuple(counts), provider)
+                   tuple(volumes), tuple(counts), provider, volume_scale)
 
     def _index(self, instant: datetime) -> int:
         return max(0, min(len(self.prefix_volume) - 1,
@@ -123,11 +128,13 @@ class CumulativeCandleVolume:
         def overnight(status, reason, value=None, through=None):
             return calculate_overnight_reported_volume(
                 value, through_utc=through, status=status, reason=reason,
+                volume_scale=self.volume_scale,
             )
 
         def regular(status, reason, total=None, preopen=None, through=None):
             return calculate_regular_session_volume(
                 total, preopen, through_utc=through, status=status, reason=reason,
+                volume_scale=self.volume_scale,
             )
 
         if cutoff.astimezone(ET).date() != self.session_date:

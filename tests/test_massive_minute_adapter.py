@@ -145,3 +145,56 @@ class TestMassiveMinuteAdapter(unittest.TestCase):
         self.assertEqual(snapshot.received_at_utc,at(9,36))
         self.assertEqual(snapshot.covered_end_utc,at(9,35))
         self.assertEqual(len(snapshot.source_payload_sha256),64)
+
+    def test_native_fractional_input_bridge_keeps_all_microshares(self):
+        from mb_market_data.indicator_candle_volume import CumulativeCandleVolume
+        ledger=MinuteLedger("MSFT",DAY)
+        ledger.apply(ws([frame(30,"10.125001"),frame(31,"0.000001")]))
+        evidence=ledger.five_minute_evidence(coverage(),observed_at=at(9,36))
+        snapshot=evidence.to_indicator_input()
+        self.assertEqual(snapshot.candles[0].volume_micros,10_125_002)
+        state=CumulativeCandleVolume.from_input(symbol="MSFT",session_date=DAY,
+                    session_open=at(9,30),session_close=at(16,0),snapshot=snapshot)
+        result=state.evaluate(at=at(9,36),live_mode=True)
+        self.assertEqual(result.regular.value,10.125002)
+        self.assertEqual(result.regular.status,"ready")
+        self.assertIsNone(result.overnight.value)
+
+    def test_mixed_whole_and_microshare_bars_and_missing_prefix(self):
+        from dataclasses import replace
+        from mb_market_data.observation_overlay import OverlayCandle
+        from mb_market_data.indicator_candle_volume import CumulativeCandleVolume
+        ledger=MinuteLedger("MSFT",DAY)
+        ledger.apply(ws([frame(30,"0.000001")]))
+        snapshot=ledger.five_minute_evidence(coverage(),observed_at=at(9,36)).to_indicator_input()
+        mixed=replace(snapshot,covered_end_utc=at(9,40),received_at_utc=at(9,40,5),
+                      candles=snapshot.candles+(OverlayCandle("MSFT",at(9,35),10,12,9,11,7),))
+        state=CumulativeCandleVolume.from_input(symbol="MSFT",session_date=DAY,
+                    session_open=at(9,30),session_close=at(16,0),snapshot=mixed)
+        result=state.evaluate(at=at(9,40,5),live_mode=True)
+        self.assertEqual(result.regular.value,7.000001)
+        self.assertIsNone(result.overnight.value)
+        self.assertIsNone(state.evaluate(at=at(9,40,4),live_mode=True).regular.value)
+        with self.assertRaises(ValueError):
+            replace(snapshot.candles[0],volume_micros=0.1)
+        with self.assertRaises(ValueError):
+            replace(snapshot.candles[0],volume_micros=True)
+
+    def test_unrepresentable_fraction_is_unavailable_not_rounded(self):
+        from mb_market_data.indicator_core import calculate_regular_session_volume, calculate_overnight_reported_volume
+        from mb_market_data.reported_volume import publish_microshares, MICROSHARES_PER_SHARE
+        exact=1_000_000_000_000_000_001
+        self.assertIsNone(publish_microshares(exact))
+        self.assertEqual(publish_microshares(1),0.000001)
+        self.assertEqual(publish_microshares(7_000_000),7)
+        result=calculate_regular_session_volume(exact,0,through_utc=at(9,35),
+                                                volume_scale=MICROSHARES_PER_SHARE)
+        self.assertEqual((result.status,result.value),("unavailable",None))
+        self.assertIn("precision",result.reason)
+        result=calculate_overnight_reported_volume(exact,through_utc=at(9,30),status="ready",
+                                                   reason="fixture",volume_scale=MICROSHARES_PER_SHARE)
+        self.assertEqual((result.status,result.value),("unavailable",None))
+        # Subtract the large prefix as integers BEFORE projecting to shares.
+        result=calculate_regular_session_volume(exact+1,exact,through_utc=at(9,35),
+                                                volume_scale=MICROSHARES_PER_SHARE)
+        self.assertEqual(result.value,0.000001)
