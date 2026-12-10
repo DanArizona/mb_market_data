@@ -16,6 +16,7 @@ from .indicator_core import (
     calculate_regular_session_volume,
 )
 from .observation_overlay import ET, OHLCV_INTERVAL, ObservationOverlayOHLCVCache
+from .indicator_inputs import CandleInputSnapshot
 
 
 def _utc(value: datetime) -> datetime:
@@ -49,12 +50,44 @@ class CumulativeCandleVolume:
     source_id: str | None
     prefix_volume: tuple[int, ...]
     prefix_count: tuple[int, ...]
+    provider: str = "Schwab"
 
     @classmethod
     def from_cache(
         cls, *, symbol: str, session_date: date, session_open: datetime,
         session_close: datetime, cache: ObservationOverlayOHLCVCache | None,
     ) -> CumulativeCandleVolume:
+        if cache is not None and (not isinstance(cache, ObservationOverlayOHLCVCache)
+                                  or cache.symbol != symbol or cache.session_date != session_date):
+            raise ValueError("Candle dataset does not match the symbol and session")
+        return cls._compile(symbol=symbol, session_date=session_date, session_open=session_open,
+                            session_close=session_close,
+                            candles=cache.candles if cache is not None else (),
+                            request_start=_utc(cache.request_start_et) if cache is not None else None,
+                            request_end=_utc(cache.request_end_et) if cache is not None else None,
+                            received=_utc(cache.acquired_at_utc) if cache is not None else None,
+                            source_id=(f"{cache.provider}:{cache.symbol}:{cache.session_date}:{cache.source_payload_sha256}"
+                                       if cache is not None else None), provider="Schwab")
+
+    @classmethod
+    def from_input(cls, *, symbol: str, session_date: date, session_open: datetime,
+                   session_close: datetime, snapshot: CandleInputSnapshot | None):
+        """Compile a normalized adapter snapshot using the same prefix arithmetic."""
+        if snapshot is not None and (not isinstance(snapshot, CandleInputSnapshot)
+                                     or snapshot.symbol != symbol or snapshot.session_date != session_date):
+            raise ValueError("Candle input does not match the symbol and session")
+        return cls._compile(symbol=symbol, session_date=session_date, session_open=session_open,
+                            session_close=session_close,
+                            candles=snapshot.candles if snapshot is not None else (),
+                            request_start=snapshot.covered_start_utc if snapshot is not None else None,
+                            request_end=snapshot.covered_end_utc if snapshot is not None else None,
+                            received=snapshot.received_at_utc if snapshot is not None else None,
+                            source_id=snapshot.source_id if snapshot is not None else None,
+                            provider=snapshot.basis.provider if snapshot is not None else "")
+
+    @classmethod
+    def _compile(cls, *, symbol, session_date, session_open, session_close,
+                 candles, request_start, request_end, received, source_id, provider):
         opening, closing = _utc(session_open), _utc(session_close)
         midnight = datetime.combine(session_date, time.min, ET).astimezone(timezone.utc)
         if (not symbol or not isinstance(symbol, str) or symbol != symbol.strip().upper()
@@ -66,26 +99,18 @@ class CumulativeCandleVolume:
         size = (closing - midnight) // OHLCV_INTERVAL
         volumes = [0] * (size + 1)
         counts = [0] * (size + 1)
-        request_start = request_end = received = source_id = None
-        if cache is not None:
-            if (not isinstance(cache, ObservationOverlayOHLCVCache)
-                    or cache.symbol != symbol or cache.session_date != session_date):
-                raise ValueError("Candle dataset does not match the symbol and session")
-            request_start, request_end = _utc(cache.request_start_et), _utc(cache.request_end_et)
-            received = _utc(cache.acquired_at_utc)
-            source_id = f"{cache.provider}:{cache.symbol}:{cache.session_date}:{cache.source_payload_sha256}"
-            for candle in cache.candles:
-                start = _utc(candle.start_et)
-                if midnight <= start < closing:
-                    index = (start - midnight) // OHLCV_INTERVAL + 1
-                    volumes[index] = candle.volume
-                    counts[index] = 1
+        for candle in candles:
+            start = _utc(candle.start_et)
+            if midnight <= start < closing:
+                index = (start - midnight) // OHLCV_INTERVAL + 1
+                volumes[index] = candle.volume
+                counts[index] = 1
         for index in range(1, size + 1):
             volumes[index] += volumes[index - 1]
             counts[index] += counts[index - 1]
         return cls(symbol, session_date, midnight, opening, closing,
                    request_start, request_end, received, source_id,
-                   tuple(volumes), tuple(counts))
+                   tuple(volumes), tuple(counts), provider)
 
     def _index(self, instant: datetime) -> int:
         return max(0, min(len(self.prefix_volume) - 1,
@@ -136,7 +161,7 @@ class CumulativeCandleVolume:
             elif not returned and not (full and regular_visible):
                 ov = overnight("waiting", "No returned completed preopen candle or eligible regular-session evidence establishes reported overnight volume.")
             else:
-                reason = "Sum of returned completed midnight-to-opening Schwab five-minute candle volumes."
+                reason = f"Sum of returned completed midnight-to-opening {self.provider} five-minute candle volumes."
                 omitted = count - returned
                 if omitted:
                     reason += f" {omitted} omitted preopen interval(s) in the supported range contribute no reported volume under the sparse-candle policy."
@@ -165,7 +190,7 @@ class CumulativeCandleVolume:
                 tail = expected_regular - supported
                 reason = "Volume from returned completed regular-session bars."
                 if omitted:
-                    reason += f" {omitted} omitted five-minute interval(s) within the acquired range contribute no reported volume under the Schwab sparse-bar policy."
+                    reason += f" {omitted} omitted five-minute interval(s) within the acquired range contribute no reported volume under the {self.provider} sparse-bar policy."
                 if tail:
                     reason += f" Latest {tail} completed five-minute interval(s) are outside the supported acquisition boundary."
                 through = self.opening + supported * OHLCV_INTERVAL

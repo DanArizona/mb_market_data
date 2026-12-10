@@ -41,7 +41,7 @@ def source_identity(plan_file,journal):
 
 def implementation_identity():
     modules=("incremental_quote_engine.py","indicator_core.py","quote_volume_indicators.py",
-             "price_range_indicators.py","indicator_history_reference.py","indicator_series_store.py",
+             "price_range_indicators.py","indicator_history_reference.py","indicator_inputs.py","indicator_series_store.py",
              "quote_journal_replay.py","quote_observation_store.py","observation_overlay.py",
              "history_stats.py","indicator_session.py")
     root=ROOT/"src"/"mb_market_data"
