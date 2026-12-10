@@ -4,19 +4,21 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 
-from .history_stats import BaselinePoint, PreparedBaseline, DEFINITION_VERSION, PROVIDER, VOLUME_BASIS
+from .history_stats import BaselinePoint, PreparedBaseline, DEFINITION_VERSION
+from .indicator_inputs import CandleBasis, SCHWAB_CANDLE_BASIS
 from .indicator_core import calculate_rolling_quote_daily_ratio, calculate_relative_regular_session_volume
 from .observation_overlay import ET, OHLCV_INTERVAL
 
 
-def baseline_matches(baseline, *, symbol, session_date, bounds, cache_provider=None):
+def baseline_matches(baseline, *, symbol, session_date, bounds, cache_provider=None,
+                     candle_basis: CandleBasis = SCHWAB_CANDLE_BASIS):
     return (
         baseline.symbol == symbol
         and baseline.target_session == session_date
         and baseline.lookback_sessions == 30
         and baseline.definition_version == DEFINITION_VERSION
-        and baseline.provider == PROVIDER
-        and baseline.volume_basis == VOLUME_BASIS
+        and baseline.provider == candle_basis.provider
+        and baseline.volume_basis == candle_basis.volume_basis
         and bounds is not None
         and (baseline.target_open_utc, baseline.target_close_utc) == bounds
         and (cache_provider is None or cache_provider == baseline.provider)
@@ -113,6 +115,7 @@ class CumulativeCandleReference:
         cls, *, symbol: str, session_date: date, session_open: datetime,
         session_close: datetime, baseline: PreparedBaseline | None,
         baseline_error: str | None = None, cache_provider: str | None = None,
+        candle_basis: CandleBasis = SCHWAB_CANDLE_BASIS,
     ) -> CumulativeCandleReference:
         opening, closing = _reference_utc(session_open), _reference_utc(session_close)
         if (not isinstance(symbol, str) or not symbol or symbol != symbol.strip().upper()
@@ -129,7 +132,8 @@ class CumulativeCandleReference:
             return cls(*identity, "waiting",
                        "Historical comparison has not been prepared for this symbol and session.")
         if not baseline_matches(baseline, symbol=symbol, session_date=session_date,
-                                bounds=(opening, closing), cache_provider=cache_provider):
+                                bounds=(opening, closing), cache_provider=cache_provider,
+                                candle_basis=candle_basis):
             return cls(*identity, "unavailable",
                        "Historical comparison does not match this symbol, session, schedule or volume basis.")
         _reference_utc(baseline.prepared_at_utc)

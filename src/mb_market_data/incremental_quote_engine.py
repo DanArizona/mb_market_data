@@ -23,6 +23,7 @@ from .indicator_core import (
 from .observation_overlay import ET, OHLCV_INTERVAL, MembershipBand, OverlayQuotePoint, ObservationOverlayOHLCVCache
 from .history_stats import PreparedBaseline, BaselinePoint
 from .indicator_candle_volume import CandleVolumeInputs, CumulativeCandleVolume
+from .indicator_inputs import CandleBasis, CandleInputSnapshot, SCHWAB_CANDLE_BASIS
 from .indicator_history_reference import (
     DailyCandleReference, CumulativeCandleReference, baseline_matches, daily_candle_reference,
 )
@@ -244,7 +245,11 @@ class IncrementalQuoteEngine:
 
     def __init__(self, *, session_date, session_open, session_close,
                  active_targets=INITIAL_TARGETS, rolling_seconds=DEFAULT_ROLLING_SECONDS,
-                 poll_seconds_by_run=None, live_mode=False):
+                 poll_seconds_by_run=None, live_mode=False,
+                 candle_basis: CandleBasis = SCHWAB_CANDLE_BASIS):
+        if not isinstance(candle_basis, CandleBasis):
+            raise TypeError("Explicit candle basis required")
+        self.candle_basis = candle_basis
         self.session_date = session_date
         self.opening,self.closing = _utc(session_open),_utc(session_close)
         if (self.opening>=self.closing or self.opening.astimezone(ET).date()!=session_date
@@ -357,6 +362,31 @@ class IncrementalQuoteEngine:
         retrospectively; interval completion still controls candle visibility.
         Source selection and event scheduling remain outside this engine.
         """
+        if self.candle_basis != SCHWAB_CANDLE_BASIS:
+            raise ValueError("Legacy Schwab cache is not the configured candle basis")
+        volume = CumulativeCandleVolume.from_cache(
+            symbol=symbol, session_date=self.session_date,
+            session_open=self.opening, session_close=self.closing, cache=cache,
+        )
+        return self._install_candle_input(symbol, volume, at=at)
+
+    def update_candle_input(self, symbol, snapshot: CandleInputSnapshot | None, *, at=None):
+        """Install normalized evidence from the configured provider/basis.
+
+        Corrections replace an entire prior snapshot. None invalidates input;
+        source changes require a new engine with its own matching reference.
+        Acquisition, gap recovery and persistence are external to this method.
+        """
+        if snapshot is not None and (not isinstance(snapshot, CandleInputSnapshot)
+                                     or snapshot.basis != self.candle_basis):
+            raise ValueError("Candle input does not match configured provider and volume basis")
+        volume = CumulativeCandleVolume.from_input(
+            symbol=symbol, session_date=self.session_date,
+            session_open=self.opening, session_close=self.closing, snapshot=snapshot,
+        )
+        return self._install_candle_input(symbol, volume, at=at)
+
+    def _install_candle_input(self, symbol, volume, *, at):
         if not self._volume_enabled:
             raise ValueError("No candle-volume target is active")
         instant = _utc(at if at is not None else self.watermark)
@@ -364,10 +394,6 @@ class IncrementalQuoteEngine:
                 or (self.watermark is not None and instant < self.watermark)):
             raise ValueError("Candle update precedes applied evidence or belongs to another session")
         state = self._states[symbol]
-        volume = CumulativeCandleVolume.from_cache(
-            symbol=symbol, session_date=self.session_date,
-            session_open=self.opening, session_close=self.closing, cache=cache,
-        )
         if self.live_mode and volume.received is not None and volume.received > instant:
             raise ValueError("Cannot install live candle evidence before its receipt")
         state.install_candle_volume(volume)
@@ -393,6 +419,7 @@ class IncrementalQuoteEngine:
         if self._normalization_enabled:
             accepted = baseline if baseline is not None and baseline_matches(
                 baseline,symbol=symbol,session_date=self.session_date,bounds=(self.opening,self.closing),
+                candle_basis=self.candle_basis,
             ) else None
             reference = daily_candle_reference(accepted_baseline=accepted,requested_baseline=baseline,
                                                 baseline_error=error)
@@ -402,6 +429,7 @@ class IncrementalQuoteEngine:
             cumulative = CumulativeCandleReference.from_baseline(
                 symbol=symbol, session_date=self.session_date, session_open=self.opening,
                 session_close=self.closing, baseline=baseline, baseline_error=error,
+                candle_basis=self.candle_basis,
             )
         if reference is not None:
             state.history_reference = reference
@@ -466,6 +494,7 @@ class IncrementalQuoteEngine:
                     state.cumulative_reference = CumulativeCandleReference.from_baseline(
                         symbol=symbol, session_date=self.session_date, session_open=self.opening,
                         session_close=self.closing, baseline=None,
+                        candle_basis=self.candle_basis,
                     )
                 cumulative_reference = state.cumulative_reference
                 baseline = cumulative_reference.baseline

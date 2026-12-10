@@ -946,6 +946,85 @@ class TestIncrementalQuoteEngine(unittest.TestCase):
         self.assertEqual(result.rolling.volume.value,200)
         self.assertIsNone(result.price_ranges)
 
+    def test_alternate_candle_input_calculates_and_replaces_without_provider_calls(self):
+        from mb_market_data.indicator_inputs import CandleBasis, CandleInputSnapshot
+        basis = CandleBasis("Alternate", "alternate_whole_share_unadjusted_v1")
+        engine = self.engine(active_targets=VOLUME_TARGETS, live_mode=True, candle_basis=basis)
+        baseline = replace(history_baseline("AAA"),provider=basis.provider,volume_basis=basis.volume_basis)
+        engine.update_history_reference("AAA",baseline)
+        source = self.volume_source().cache
+        snap = CandleInputSnapshot(basis,"AAA",DAY,at(0,0),at(9,40),at(9,40,5),
+                                   "a"*64,source.candles)
+        event = self.event(at(9,40,4),{"AAA":sample(at(9,40,4))})
+        engine.apply(event)
+        with self.assertRaises(ValueError):
+            engine.update_candle_input("AAA",snap,at=at(9,40,4))
+        engine.update_candle_input("AAA",snap,at=at(9,40,5))
+        first = engine.evaluate("AAA")
+        self.assertEqual([first.results[t].value for t in VOLUME_TARGETS],[20,300,30,1.5])
+        self.assertIn(basis.volume_basis,first.candle_source_id)
+        corrected = replace(snap,received_at_utc=at(9,41),source_payload_sha256="b"*64,
+                            candles=(source.candles[0],replace(source.candles[1],volume=50),source.candles[2]))
+        engine.update_candle_input("AAA",corrected,at=at(9,41))
+        next_result = engine.evaluate("AAA")
+        self.assertEqual(next_result.results[REGULAR_VOLUME_TARGET].value,250)
+        self.assertEqual(next_result.results[RELATIVE_VOLUME_TARGET].value,1.25)
+        self.assertNotEqual(next_result.candle_source_id,first.candle_source_id)
+        self.assertEqual(first.results[REGULAR_VOLUME_TARGET].value,300)
+        with self.assertRaises(ValueError):
+            engine.evaluate("AAA",at=at(9,40,5))
+        engine.update_candle_input("AAA",None,at=at(9,42))
+        self.assertIsNone(engine.evaluate("AAA").results[REGULAR_VOLUME_TARGET].value)
+
+    def test_alternate_candle_input_rejects_cross_basis_and_unverified_coverage(self):
+        from mb_market_data.indicator_inputs import CandleBasis, CandleInputSnapshot, SCHWAB_CANDLE_BASIS
+        basis = CandleBasis("Alternate","alternate_whole_share_unadjusted_v1")
+        engine = self.engine(active_targets=VOLUME_TARGETS,candle_basis=basis)
+        source = self.volume_source().cache
+        snap = CandleInputSnapshot(basis,"AAA",DAY,at(0,0),at(9,40),at(9,40,5),
+                                   "a"*64,source.candles)
+        for changes in (dict(covered_end_utc=at(9,35)),dict(received_at_utc=at(9,39)),
+                        dict(covered_start_utc=at(0,1)),dict(candles=source.candles[::-1]),
+                        dict(candles=source.candles+(source.candles[-1],)),dict(symbol="BBB"),
+                        dict(source_payload_sha256="not a hash")):
+            with self.subTest(changes=changes),self.assertRaises(ValueError):
+                replace(snap,**changes)
+        with self.assertRaises(ValueError):
+            engine.update_candle_input("AAA",replace(snap,basis=SCHWAB_CANDLE_BASIS))
+        with self.assertRaises(ValueError):
+            engine.update_candle_volume("AAA",source)
+        engine.update_candle_input("AAA",snap)
+        engine.update_history_reference("AAA",history_baseline("AAA"))
+        result = engine.evaluate("AAA",at=at(9,40,5))
+        self.assertEqual(result.results[REGULAR_VOLUME_TARGET].value,300)
+        self.assertIsNone(result.results[RELATIVE_VOLUME_TARGET].value)
+        self.assertEqual(result.results[RELATIVE_VOLUME_TARGET].status,"unavailable")
+        engine.update_history_reference("AAA",replace(history_baseline("AAA"),provider=basis.provider,
+                                                      volume_basis=basis.volume_basis))
+        self.assertEqual(engine.evaluate("AAA",at=at(9,40,5)).results[RELATIVE_VOLUME_TARGET].value,1.5)
+        limited = replace(snap,covered_end_utc=at(9,35),candles=source.candles[:2])
+        engine.update_candle_input("AAA",limited)
+        result = engine.evaluate("AAA",at=at(9,40,5)).results[REGULAR_VOLUME_TARGET]
+        self.assertEqual((result.value,result.status,result.through_utc),(100,"partial",at(9,35)))
+
+    def test_alternate_history_reference_normalizes_unchanged_quote_inputs(self):
+        from mb_market_data.indicator_inputs import CandleBasis
+        basis = CandleBasis("Alternate","alternate_whole_share_unadjusted_v1")
+        engine = IncrementalQuoteEngine(session_date=DAY,session_open=OPEN,session_close=at(16,0),
+                                        active_targets=INITIAL_TARGETS,candle_basis=basis)
+        engine.apply(self.membership())
+        for instant,v in ((at(10,0),1000),(at(10,1),1200)):
+            engine.apply(self.event(instant,{"AAA":sample(instant,v)}))
+        baseline = full_day_history_baseline()
+        engine.update_history_reference("AAA",baseline)
+        first = engine.evaluate("AAA")
+        self.assertEqual(first.results[NORMALIZED_TARGET].status,"unavailable")
+        engine.update_history_reference("AAA",replace(baseline,provider=basis.provider,volume_basis=basis.volume_basis))
+        second = engine.evaluate("AAA")
+        self.assertAlmostEqual(second.results[NORMALIZED_TARGET].value,.02)
+        self.assertEqual(first.rolling,second.rolling)
+        self.assertEqual(first.price_ranges,second.price_ranges)
+
     def test_saved_journal_probe_synthetic_one_pass_and_lookup_once(self):
         baseline=full_day_history_baseline()
         lookup=Mock(side_effect=lambda symbol,day:baseline if symbol=="AAA" else None)
