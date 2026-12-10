@@ -249,7 +249,7 @@ class IncrementalQuoteEngine:
                  candle_basis: CandleBasis = SCHWAB_CANDLE_BASIS):
         if not isinstance(candle_basis, CandleBasis):
             raise TypeError("Explicit candle basis required")
-        self.candle_basis = candle_basis
+        self._candle_basis = candle_basis
         self.session_date = session_date
         self.opening,self.closing = _utc(session_open),_utc(session_close)
         if (self.opening>=self.closing or self.opening.astimezone(ET).date()!=session_date
@@ -276,6 +276,10 @@ class IncrementalQuoteEngine:
         self._history_watermark = None
         self._candle_watermark = None
         self._revision = -1
+
+    @property
+    def candle_basis(self) -> CandleBasis:
+        return self._candle_basis
 
     def register_poll_cadence(self, mapping):
         """Add immutable run cadence metadata before consuming that run's events."""

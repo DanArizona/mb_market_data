@@ -49,6 +49,7 @@ class CandleInputSnapshot:
     first/last returned bar. Receipt is the actual local evidence time;
     caller supplies a no-earlier engine observation boundary.
     The payload digest identifies retained source evidence for this snapshot.
+    Adapters must retain an identity-matched manifest with coverage and receipt.
     """
     basis: CandleBasis
     symbol: str
