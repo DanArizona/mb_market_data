@@ -122,7 +122,7 @@ class TestMassiveRestPilot(unittest.TestCase):
         with patch.dict(sys.modules, {"mb_tools":package,"mb_tools.secure_config":module}):
             self.assertEqual(pilot.read_massive_key(Path("shared.ecfg"),"synthetic-password"),KEY)
             module.read_ecfg_value.assert_called_once_with(Path("shared.ecfg"),"MASSIVE_API_KEY","synthetic-password")
-            for invalid in (None, "", "key with spaces", True, "abc\\nxyz"):
+            for invalid in (None, "", "key with spaces", True, "abc"+chr(10)+"xyz"):
                 module.read_ecfg_value.return_value=invalid
                 with self.assertRaises(ValueError):
                     pilot.read_massive_key(Path("shared.ecfg"),"synthetic-password")
