@@ -1109,6 +1109,32 @@ class TestIncrementalQuoteEngine(unittest.TestCase):
         self.assertAlmostEqual(result.results[NORMALIZED_TARGET].value,200/10_000.1250005)
         self.assertIsNone(valid_volume_count(12.125))
 
+    def test_normalized_history_drives_existing_daily_and_same_time_indicators(self):
+        from test_normalized_history import request_fixture, snapshot_fixture, prepare, BASIS
+        from mb_market_data.indicator_inputs import CandleInputBar, CandleInputSnapshot
+        request = request_fixture(DAY)
+        baseline = prepare(request, snapshot_fixture(request))
+        engine=IncrementalQuoteEngine(session_date=DAY,session_open=OPEN,session_close=at(16,0),
+                                      active_targets=(*INITIAL_TARGETS,*VOLUME_TARGETS),
+                                      candle_basis=BASIS,live_mode=True)
+        engine.apply(self.membership())
+        engine.update_history_reference("AAA",baseline)
+        for instant,v in ((at(10,0),1000),(at(10,1),1200)):
+            engine.apply(self.event(instant,{"AAA":sample(instant,v)}))
+        t=at(10,1)
+        candles=(CandleInputBar("AAA",at(9,25),10,11,9,10,125_001),
+                 CandleInputBar("AAA",at(9,30),10,11,9,10,6_000_029))
+        source=CandleInputSnapshot(BASIS,"AAA",DAY,at(0,0),at(10,0),t,"a"*64,candles)
+        engine.update_candle_input("AAA",source,at=t)
+        result=engine.evaluate("AAA")
+        self.assertEqual(result.results[REGULAR_VOLUME_TARGET].value,6.000029)
+        self.assertEqual(result.results[RELATIVE_VOLUME_TARGET].status,"ready")
+        self.assertAlmostEqual(result.results[RELATIVE_VOLUME_TARGET].value,2.0)
+        self.assertAlmostEqual(result.results[NORMALIZED_TARGET].value,200/3.0000145)
+        self.assertAlmostEqual(result.results[OVERNIGHT_TURNOVER_TARGET].value,.0125001)
+        self.assertEqual(result.cumulative_history_point.median_volume,3.0000145)
+        self.assertEqual(result.rolling_daily_point.median_volume,3.0000145)
+
     def test_saved_journal_probe_synthetic_one_pass_and_lookup_once(self):
         baseline=full_day_history_baseline()
         lookup=Mock(side_effect=lambda symbol,day:baseline if symbol=="AAA" else None)
