@@ -177,10 +177,25 @@ def parse_rest_snapshot(raw: bytes, *, symbol: str, requested_start: datetime,
     enough for every possible minute. Reject partial pagination rather than
     certify a truncated response. No HTTP requests are issued here.
     """
+    start, end = _aligned(requested_start), _aligned(requested_end)
+    if start.astimezone(ET).date() != end.astimezone(ET).date():
+        raise ValueError("Single-day REST snapshot required")
+    return parse_rest_range(raw, symbol=symbol, requested_start=start,
+                            requested_end=end, received_at=received_at, limit=limit)
+
+
+def parse_rest_range(raw: bytes, *, symbol: str, requested_start: datetime,
+                     requested_end: datetime, received_at: datetime, limit: int) -> MinuteBatch:
+    """Validate a complete multi-day unadjusted one-minute REST request.
+
+    Its original raw bytes and actual request boundaries remain intact.
+    Bound elapsed wall-clock minutes, including closed days, by the limit.
+    Caller verifies HTTP identity/success. Never follow partial pagination.
+    """
     symbol = _symbol(symbol)
     start, end, receipt = _aligned(requested_start), _aligned(requested_end), _utc(received_at)
-    if (not start < end <= receipt or start.astimezone(ET).date() != end.astimezone(ET).date()
-            or type(limit) is not int or not (end-start)//MINUTE <= limit <= 50_000):
+    if (not start < end <= receipt or type(limit) is not int
+            or not (end-start)//MINUTE <= limit <= 50_000):
         raise ValueError("Invalid completed REST request window or insufficient limit")
     payload = _decode(raw)
     if (not isinstance(payload, dict) or payload.get("ticker") != symbol
@@ -307,6 +322,27 @@ class MinuteLedger:
                     del self._latest[key]
         for bar in relevant:
             self._latest[bar.start_utc] = bar
+        self._batches.append(batch)
+
+    def apply_rest_range_for_session(self, batch: MinuteBatch, *, start: datetime, end: datetime):
+        """Project a validated full-range REST batch onto one fresh day ledger.
+
+        Retain the real range request and raw digest; never invent a separate
+        per-day HTTP response. Only the explicitly covered session is selected.
+        Not a revision/recovery mechanism for an already-populated ledger.
+        """
+        start, end = _aligned(start, 5), _aligned(end, 5)
+        if (self._batches or not isinstance(batch, MinuteBatch) or batch.transport != "REST"
+                or batch.rest_symbol != self.symbol
+                or not batch.rest_start_utc <= start < end <= batch.rest_end_utc
+                or end > batch.received_at_utc
+                or any(t.astimezone(ET).date() != self.day for t in (start, end))):
+            raise ValueError("Complete matching REST range and fresh session ledger required")
+        for bar in batch.bars:
+            if start <= bar.start_utc and bar.end_utc <= end:
+                if bar.symbol != self.symbol or bar.interval_minutes != 1:
+                    raise ValueError("Unexpected projected bar identity")
+                self._latest[bar.start_utc] = bar
         self._batches.append(batch)
 
     def five_minute_evidence(self, coverage: CertifiedCoverage, *, observed_at: datetime):

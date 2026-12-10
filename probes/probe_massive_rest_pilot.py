@@ -86,7 +86,7 @@ def request_plan(symbol, session, *, at):
             "volume_basis": MASSIVE_CANDLE_BASIS.volume_basis}
 
 
-def fetch_once(path, api_key):
+def fetch_once(path, api_key, *, max_body=MAX_BODY):
     """Fixed host, TLS, Bearer header, no redirects or retry."""
     connection = http.client.HTTPSConnection(HOST, timeout=25)
     try:
@@ -97,8 +97,8 @@ def fetch_once(path, api_key):
         response = connection.getresponse()
         if response.status != 200:
             return response.status, b""
-        body = response.read(MAX_BODY + 1)
-        if len(body) > MAX_BODY:
+        body = response.read(max_body + 1)
+        if len(body) > max_body:
             raise ValueError("Response too large")
         return response.status, body
     finally:
