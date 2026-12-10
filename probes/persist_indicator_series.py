@@ -43,7 +43,7 @@ def implementation_identity():
     modules=("incremental_quote_engine.py","indicator_core.py","quote_volume_indicators.py",
              "price_range_indicators.py","indicator_history_reference.py","indicator_inputs.py","indicator_series_store.py",
              "quote_journal_replay.py","quote_observation_store.py","observation_overlay.py",
-             "history_stats.py","indicator_session.py")
+             "history_stats.py","indicator_session.py","reported_volume.py")
     root=ROOT/"src"/"mb_market_data"
     return {**{name:sha256_file(root/name) for name in modules},
             "persist_indicator_series.py":sha256_file(Path(__file__)),

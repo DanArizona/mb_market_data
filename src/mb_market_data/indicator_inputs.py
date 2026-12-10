@@ -3,7 +3,7 @@
 Adapters certify continuous captured coverage independently of bar presence.
 An omitted interval in certified coverage contributes no reported volume,
 not necessarily no trading. A disconnected or unverified range is not
-coverage. Whole-share reported volume is the existing v1 numeric contract.
+coverage. Accept legacy whole-share bars or exact integer-microshare bars.
 """
 from __future__ import annotations
 
@@ -41,6 +41,32 @@ SCHWAB_CANDLE_BASIS = CandleBasis("Schwab", "schwab_price_history_5m_as_returned
 
 
 @dataclass(frozen=True, slots=True)
+class CandleInputBar:
+    """Five-minute OHLC and exact volume in millionths of one share."""
+    symbol: str
+    start_et: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume_micros: int
+
+    def __post_init__(self):
+        if type(self.volume_micros) is not int or self.volume_micros < 0:
+            raise ValueError("Exact nonnegative integer microshares required")
+        # Reuse existing OHLC/interval validation, not the legacy integer
+        # volume field. The source adapter retains original price precision.
+        bar = OverlayCandle(self.symbol, self.start_et, self.open, self.high,
+                            self.low, self.close, 0)
+        for name in ("symbol", "start_et", "open", "high", "low", "close"):
+            object.__setattr__(self, name, getattr(bar, name))
+
+    @property
+    def end_et(self):
+        return self.start_et + OHLCV_INTERVAL
+
+
+@dataclass(frozen=True, slots=True)
 class CandleInputSnapshot:
     """One immutable replacement, not a delta or a collection request.
 
@@ -58,7 +84,7 @@ class CandleInputSnapshot:
     covered_end_utc: datetime
     received_at_utc: datetime
     source_payload_sha256: str
-    candles: tuple[OverlayCandle, ...]
+    candles: tuple[OverlayCandle | CandleInputBar, ...]
 
     def __post_init__(self):
         if not isinstance(self.basis, CandleBasis):
@@ -82,7 +108,7 @@ class CandleInputSnapshot:
         candles = tuple(self.candles)
         previous = None
         for bar in candles:
-            if not isinstance(bar, OverlayCandle) or bar.symbol != self.symbol:
+            if not isinstance(bar, (OverlayCandle, CandleInputBar)) or bar.symbol != self.symbol:
                 raise ValueError("Bar identity does not match input symbol")
             bar_start = _utc(bar.start_et)
             if not start <= bar_start or bar_start + OHLCV_INTERVAL > end:

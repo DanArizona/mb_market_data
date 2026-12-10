@@ -11,6 +11,8 @@ import math
 from types import MappingProxyType
 from typing import Mapping
 
+from .reported_volume import MICROSHARES_PER_SHARE, publish_microshares, valid_reported_shares
+
 
 @dataclass(frozen=True, slots=True)
 class IndicatorDefinition:
@@ -146,6 +148,7 @@ def calculate_regular_session_volume(
     through_utc: datetime | None,
     status: str = "ready",
     reason: str = "Volume from returned completed regular-session bars.",
+    volume_scale: int = 1,
 ) -> IndicatorResult:
     """Subtract compatible preopen volume from the same completed-bar dataset.
 
@@ -153,6 +156,8 @@ def calculate_regular_session_volume(
     missing provider bars represent zero activity or that quote counters match.
     """
     definition = REGULAR_SESSION_VOLUME
+    if type(volume_scale) is not int or volume_scale not in (1, MICROSHARES_PER_SHARE):
+        raise ValueError("Unsupported candle volume scale")
     if status in {"waiting", "unavailable"}:
         return result_for(
             definition, value=None, status=status, reason=reason,
@@ -172,10 +177,13 @@ def calculate_regular_session_volume(
             reason="Preopen volume exceeds total volume; the inputs are incompatible.",
             through_utc=through_utc,
         )
+    value = total_completed_bar_volume - preopen_completed_bar_volume
+    if volume_scale == MICROSHARES_PER_SHARE:
+        value = publish_microshares(value)
+        if value is None:
+            status, reason = "unavailable", "Exact reported candle volume exceeds numeric publication precision."
     return result_for(
-        definition,
-        value=total_completed_bar_volume - preopen_completed_bar_volume,
-        status=status, reason=reason, through_utc=through_utc,
+        definition, value=value, status=status, reason=reason, through_utc=through_utc,
     )
 
 
@@ -250,9 +258,8 @@ def calculate_relative_regular_session_volume(
         return result(reason="A finite, nonnegative historical cumulative-volume median is required.")
     if median_cumulative_volume == 0:
         return result(reason="The historical cumulative-volume median is zero; the ratio is undefined.")
-    if (isinstance(volume.value, bool) or not isinstance(volume.value, int)
-            or volume.value < 0):
-        return result(reason="Current cumulative volume must be a nonnegative integer.")
+    if not valid_reported_shares(volume.value):
+        return result(reason="Current cumulative reported volume must be finite and nonnegative.")
     reason = baseline_reason + " " + volume.reason
     if volume.status == "partial":
         reason = "Comparison uses the displayed earlier volume boundary. " + reason
@@ -399,13 +406,20 @@ def calculate_price_ranges(
 
 def calculate_overnight_reported_volume(
     volume: int | None, *, through_utc: datetime | None, status: str, reason: str,
+    volume_scale: int = 1,
 ) -> IndicatorResult:
     """The caller establishes successful acquisition and the sparse-bar policy."""
+    if type(volume_scale) is not int or volume_scale not in (1, MICROSHARES_PER_SHARE):
+        raise ValueError("Unsupported candle volume scale")
     if status in {"waiting", "unavailable"}:
         volume = None
     elif isinstance(volume, bool) or not isinstance(volume, int) or volume < 0:
         volume, status = None, "unavailable"
         reason = "A nonnegative integer reported overnight volume is required."
+    elif volume_scale == MICROSHARES_PER_SHARE:
+        volume = publish_microshares(volume)
+        if volume is None:
+            status, reason = "unavailable", "Exact reported overnight volume exceeds numeric publication precision."
     return result_for(OVERNIGHT_REPORTED_VOLUME, value=volume, status=status,
                       reason=reason, through_utc=through_utc)
 
@@ -422,8 +436,8 @@ def calculate_overnight_share_turnover(
     status, reason, value = volume.status, volume.reason, None
     if status in {"ready", "partial"}:
         shares = valid_share_count(shares_outstanding)
-        count = valid_volume_count(volume.value)
-        if shares is None or count is None:
+        count = volume.value
+        if shares is None or not valid_reported_shares(count):
             status = "unavailable"
             reason = shares_reason if shares is None else "Invalid reported overnight volume."
         else:

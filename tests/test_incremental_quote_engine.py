@@ -1025,6 +1025,90 @@ class TestIncrementalQuoteEngine(unittest.TestCase):
         self.assertEqual(first.rolling,second.rolling)
         self.assertEqual(first.price_ranges,second.price_ranges)
 
+    def test_fractional_candles_exact_accumulation_and_fractional_median(self):
+        from mb_market_data.indicator_inputs import CandleInputBar, CandleInputSnapshot, CandleBasis
+        basis = CandleBasis("Alternate","decimal_microshares_test_v1")
+        engine = self.engine(active_targets=VOLUME_TARGETS, live_mode=True, candle_basis=basis)
+        baseline = history_baseline("AAA", second=150.2500005)
+        baseline = replace(baseline,provider=basis.provider,volume_basis=basis.volume_basis)
+        engine.update_history_reference("AAA",baseline)
+        t = at(9,40,5)
+        engine.apply(self.event(t,{"AAA":sample(t)}))
+        # A large preopen prefix must not swallow tiny regular-session volume.
+        pre = 2_000_000_000_000_000
+        candles = (
+            CandleInputBar("AAA",at(9,25),10,11,9,10,pre),
+            CandleInputBar("AAA",at(9,30),10,11,9,10,100_000_001),
+            CandleInputBar("AAA",at(9,35),10,11,9,10,50_250_000),
+        )
+        snapshot = CandleInputSnapshot(basis,"AAA",DAY,at(0,0),at(9,40),t,"a"*64,candles)
+        engine.update_candle_input("AAA",snapshot)
+        actual = engine.evaluate("AAA")
+        self.assertEqual(actual.candle_inputs.overnight.value,2_000_000_000)
+        self.assertEqual(actual.results[REGULAR_VOLUME_TARGET].value,150.250001)
+        self.assertAlmostEqual(actual.results[REGULAR_TURNOVER_TARGET].value,15.0250001)
+        self.assertAlmostEqual(actual.results[RELATIVE_VOLUME_TARGET].value,150.250001/150.2500005)
+        self.assertEqual(actual.results[RELATIVE_VOLUME_TARGET].status,"ready")
+        self.assertIn(basis.volume_basis,actual.candle_source_id)
+
+    def test_fractional_series_round_trip_and_correction(self):
+        from mb_market_data.indicator_inputs import CandleInputBar, CandleInputSnapshot, CandleBasis
+        from mb_market_data.indicator_candle_series import CandleSeriesWriter, CandleSeriesReader, verify_candle_generation, candle_configuration
+        basis = CandleBasis("Alternate","decimal_microshares_test_v1")
+        engine = self.engine(active_targets=VOLUME_TARGETS, live_mode=True, candle_basis=basis)
+        baseline = replace(history_baseline("AAA",first=25.1250005),provider=basis.provider,volume_basis=basis.volume_basis)
+        engine.update_history_reference("AAA",baseline)
+        t = at(9,35,5)
+        engine.apply(self.event(t,{"AAA":sample(t)}))
+        candles = (CandleInputBar("AAA",at(9,25),10,11,9,10,2_500_001),
+                   CandleInputBar("AAA",at(9,30),10,11,9,10,25_125_001))
+        snapshot = CandleInputSnapshot(basis,"AAA",DAY,at(0,0),at(9,35),t,"a"*64,candles)
+        engine.update_candle_input("AAA",snapshot)
+        first = engine.evaluate("AAA")
+        self.assertEqual(first.candle_inputs.overnight.value,2.500001)
+        self.assertAlmostEqual(first.results[OVERNIGHT_TURNOVER_TARGET].value,.2500001)
+        self.assertEqual(first.results[REGULAR_VOLUME_TARGET].value,25.125001)
+        self.assertAlmostEqual(first.results[RELATIVE_VOLUME_TARGET].value,25.125001/25.1250005)
+        config = candle_configuration(session_date=DAY,session_open=OPEN,session_close=CLOSE,
+            symbols=("AAA",),source_identity={"basis":basis.volume_basis,"provider":basis.provider},
+            implementation_identity={"fixture":"microshares"})
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"fractional.sqlite3"
+            with CandleSeriesWriter(path,config=config) as writer:
+                self.assertEqual(self.append_candle_snapshot(writer,engine,t,"first","input"),4)
+                next_time=at(9,36)
+                corrected=replace(snapshot,received_at_utc=next_time,source_payload_sha256="b"*64,
+                                  candles=(candles[0],replace(candles[1],volume_micros=25_125_002)))
+                engine.update_candle_input("AAA",corrected,at=next_time)
+                self.assertEqual(self.append_candle_snapshot(writer,engine,next_time,"corrected","input"),4)
+                summary=writer.finish()
+            self.assertEqual(verify_candle_generation(path),summary)
+            reader=CandleSeriesReader(path)
+            points=list(reader.iter_series("AAA",REGULAR_VOLUME_TARGET))
+            self.assertEqual([p.result.value for p in points],[25.125001,25.125002])
+            self.assertEqual(reader.as_of("AAA",REGULAR_VOLUME_TARGET,t),points[0])
+            self.assertIn(basis.volume_basis,points[1].provenance["candle_source_id"])
+            relative=reader.as_of("AAA",RELATIVE_VOLUME_TARGET,next_time)
+            self.assertEqual(relative.provenance["history"]["point"]["median_volume"],25.1250005)
+            self.assertAlmostEqual(relative.result.value,25.125002/25.1250005)
+
+    def test_fractional_daily_reference_keeps_quote_counters_integral(self):
+        from mb_market_data.indicator_inputs import CandleBasis
+        from mb_market_data.indicator_core import valid_volume_count
+        basis = CandleBasis("Alternate","decimal_microshares_test_v1")
+        engine=IncrementalQuoteEngine(session_date=DAY,session_open=OPEN,session_close=at(16,0),
+                                      active_targets=INITIAL_TARGETS,candle_basis=basis)
+        engine.apply(self.membership())
+        for instant,v in ((at(10,0),1000),(at(10,1),1200)):
+            engine.apply(self.event(instant,{"AAA":sample(instant,v)}))
+        baseline=replace(full_day_history_baseline(daily_median=10_000.1250005),
+                         provider=basis.provider,volume_basis=basis.volume_basis)
+        engine.update_history_reference("AAA",baseline)
+        result=engine.evaluate("AAA")
+        self.assertEqual(result.rolling.volume.value,200)
+        self.assertAlmostEqual(result.results[NORMALIZED_TARGET].value,200/10_000.1250005)
+        self.assertIsNone(valid_volume_count(12.125))
+
     def test_saved_journal_probe_synthetic_one_pass_and_lookup_once(self):
         baseline=full_day_history_baseline()
         lookup=Mock(side_effect=lambda symbol,day:baseline if symbol=="AAA" else None)

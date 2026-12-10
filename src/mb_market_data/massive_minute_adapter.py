@@ -13,14 +13,15 @@ import hashlib
 import json
 import re
 
-from .indicator_inputs import CandleBasis, CandleInputSnapshot
+from .indicator_inputs import CandleBasis, CandleInputBar, CandleInputSnapshot
+from .reported_volume import MICROSHARES_PER_SHARE
 from .observation_overlay import ET, OverlayCandle
 
 UTC = timezone.utc
 MINUTE = timedelta(minutes=1)
 FIVE = timedelta(minutes=5)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-MICROS = 1_000_000
+MICROS = MICROSHARES_PER_SHARE
 # Candidate, not live-qualified equivalence between the two transports.
 MASSIVE_CANDLE_BASIS = CandleBasis("Massive", "massive_am_rest_decimal_unadjusted_5m_candidate_v1")
 
@@ -236,11 +237,21 @@ class FiveMinuteEvidence:
     manifest: bytes
     bars: tuple[NativeBar, ...]
 
+    def to_indicator_input(self) -> CandleInputSnapshot:
+        """Supply exact microshares to the common indicator calculation path."""
+        c = self.coverage
+        candles = tuple(CandleInputBar(b.symbol, b.start_utc.astimezone(ET),
+                                      float(b.open), float(b.high), float(b.low), float(b.close),
+                                      b.volume_micros) for b in self.bars)
+        return CandleInputSnapshot(MASSIVE_CANDLE_BASIS, c.symbol, c.day, c.start_utc,
+                                   c.end_utc, self.received_at_utc,
+                                   hashlib.sha256(self.manifest).hexdigest(), candles)
+
     def to_whole_share_input(self) -> CandleInputSnapshot:
         """Temporary lossless bridge. Reject fractional volume, never round it.
 
-        The ordinary Massive path will need fractional indicator inputs.
-        Do not use this bridge to qualify real-world feed availability.
+        Retained for previous integral-only consumers. Use to_indicator_input
+        for the normal fractional-capable computation path.
         """
         if any(bar.volume_micros % MICROS for bar in self.bars):
             raise ValueError("Fractional indicator volume support is required")
