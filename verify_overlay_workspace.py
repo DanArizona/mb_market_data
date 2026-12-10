@@ -100,10 +100,11 @@ def main() -> int:
         "test_massive_minute_adapter",
         "test_normalized_history",
         "test_massive_rest_pilot",
+        "test_massive_history_pilot",
     ]
     suite = unittest.defaultTestLoader.loadTestsFromNames(modules)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    expected_tests = 654
+    expected_tests = 660
     passed = result.wasSuccessful() and result.testsRun == expected_tests and not result.skipped
     report = {
         "result": "PASS" if passed else "FAIL",
