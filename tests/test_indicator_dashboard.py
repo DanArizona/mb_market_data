@@ -392,6 +392,90 @@ class TestIndicatorDashboard(unittest.TestCase):
         self.assertIn("09:40:05 ET", find_component(tree, "indicator-source-received")["children"])
         self.assertIn("09:40:06 ET", find_component(tree, "indicator-evaluated-at")["children"])
 
+    def test_unattached_indicator_workspace_matches_in_both_modes(self):
+        from mb_market_data.overlay_stored_indicator_view import ROW_TARGETS
+        for live in (False, True):
+            with self.subTest(live=live), patch("mb_market_data.quote_dashboard.datetime", FrozenDateTime):
+                controller = make_controller(live=live)
+                options = dict(live_mode=True, live_refresh=lambda: (0, "fixture")) if live else {}
+                app, client = self.app(controller, **options)
+                tree = self.layout(client)
+                workspace = find_component(tree, "indicator-workspace")
+                self.assertIn("indicator-workspace-with-plot", workspace["className"])
+                self.assertEqual([child["props"]["id"] for child in workspace["children"]],
+                                 ["indicator-workspace-summary", "stored-indicator-plot-panel"])
+                table = find_component(tree, "indicator-summary-table")
+                rows = table["children"][1]["props"]["children"]
+                self.assertEqual([r["props"]["data-indicator-target"] for r in rows],
+                                 [ROW_TARGETS[str(n)] for n in range(1, 9)])
+                self.assertEqual(find_component(tree, "stored-indicator-plot-target")["data"],ROW_TARGETS["3"])
+                figure = find_component(tree, "stored-indicator-plot")["figure"]
+                self.assertEqual(figure["data"], [])
+                self.assertEqual(figure["layout"]["annotations"][0]["text"], "No indicator series attached.")
+                self.assertEqual(find_component(tree, "stored-indicator-rolling-settings")["style"], {"display":"none"})
+                self.assertEqual(find_component(tree, "indicator-rolling-seconds")["value"],60)
+                self.assertIsNotNone(find_component(tree,"indicator-summary-3-value"))
+                self.assertIsNone(find_component(tree,"stored-indicator-summary"))
+                self.assertIn("stored-indicator-plot.figure",app.callback_map)
+
+    def test_unattached_plot_and_definition_callbacks_in_both_modes(self):
+        from mb_market_data.overlay_stored_indicator_view import ROW_TARGETS
+        for live in (False, True):
+            with self.subTest(live=live), patch("mb_market_data.quote_dashboard.datetime", FrozenDateTime):
+                controller = make_controller(live=live)
+                options = dict(live_mode=True, live_refresh=lambda: (0, "fixture")) if live else {}
+                app, client = self.app(controller, **options)
+                trigger = "live-refresh-count.data" if live else "replay-clock.children"
+                callback = app.callback_map["stored-indicator-plot.figure"]
+                self.assertIn(trigger.split(".")[0], [i["id"] for i in callback["inputs"]])
+                self.assertNotIn("replay-clock" if live else "live-refresh-count",
+                                 [i["id"] for i in callback["inputs"]])
+                values = {"live-refresh-count":{"event_count":3,"refresh":2},
+                          "replay-clock":"fixture", "membership-selected-symbol":"AAA",
+                          "indicator-rolling-seconds":60, "theme-preference":"light",
+                          "stored-indicator-plot-target":ROW_TARGETS["1"]}
+                def refresh_plot(changed):
+                    response = client.post("/_dash-update-component",json={
+                        "output":"stored-indicator-plot.figure",
+                        "outputs":{"id":"stored-indicator-plot","property":"figure"},
+                        "changedPropIds":[changed],
+                        "inputs":[dict(i,value=values[i["id"]]) for i in callback["inputs"]],
+                        "state":[],
+                    })
+                    self.addCleanup(response.close)
+                    self.assertEqual(response.status_code,200)
+                    return response.get_json()["response"]["stored-indicator-plot"]["figure"]
+                figure = refresh_plot("stored-indicator-plot-target.data")
+                self.assertEqual(figure["data"],[])
+                self.assertIn("#1",figure["layout"]["title"]["text"])
+                self.assertEqual(figure["layout"]["yaxis"]["ticksuffix"],"%")
+                self.assertEqual(figure["layout"]["annotations"][0]["text"],"No indicator series attached.")
+                controller.select_overlay_symbol("BBB")
+                values["membership-selected-symbol"]="BBB"
+                self.assertIn(":BBB:",refresh_plot(trigger)["layout"]["uirevision"])
+                key, definition = next((k,v) for k,v in app.callback_map.items()
+                    if isinstance(v["output"],list) and any(
+                        o.component_id=="stored-indicator-definition" for o in v["output"]))
+                def refresh_definition(target):
+                    values["stored-indicator-plot-target"]=target
+                    response = client.post("/_dash-update-component",json={
+                        "output":key,
+                        "outputs":[{"id":o.component_id,"property":o.component_property} for o in definition["output"]],
+                        "changedPropIds":["stored-indicator-plot-target.data"],
+                        "inputs":[dict(i,value=values[i["id"]]) for i in definition["inputs"]],
+                        "state":[],
+                    })
+                    self.addCleanup(response.close)
+                    self.assertEqual(response.status_code,200)
+                    return response.get_json()["response"]
+                result = refresh_definition(ROW_TARGETS["1"])
+                self.assertEqual(result["stored-indicator-rolling-settings"]["style"],{"display":"block"})
+                self.assertIn("M₃₀",find_component(result,"stored-indicator-equation")["children"])
+                self.assertIn("No indicator series attached",find_component(result,"stored-indicator-definition-note")["children"])
+                result = refresh_definition(ROW_TARGETS["5"])
+                self.assertEqual(result["stored-indicator-rolling-settings"]["style"],{"display":"none"})
+                self.assertIn("M₃₀(t)",find_component(result,"stored-indicator-equation")["children"])
+
     def test_missing_session_bounds_remain_visible_as_not_ready(self):
         app = create_quote_dashboard(make_controller())
         tree = self.layout(app.server.test_client())

@@ -1,4 +1,4 @@
-"""Plot exact stored Historical indicator publications, not recomputed values."""
+"""Shared indicator workspace; plot only attached, exact stored publications."""
 from __future__ import annotations
 
 from html import escape
@@ -123,6 +123,8 @@ def _axis_unit(target):
 
 
 def default_plot_target(catalog):
+    if catalog is None or not catalog.targets:
+        return REGULAR_VOLUME_TARGET
     return REGULAR_VOLUME_TARGET if REGULAR_VOLUME_TARGET in catalog.targets else catalog.targets[0]
 
 
@@ -160,6 +162,11 @@ def build_stored_indicator_figure(catalog, overlay, target, *, rolling_seconds=6
 
     if overlay is None:
         return empty("No selected chart symbol.")
+    if catalog is None:
+        # The table can calculate a current value, but it is not a stored series.
+        fig.update_xaxes(showticklabels=False)
+        fig.update_yaxes(showticklabels=False)
+        return empty("No indicator series attached.")
     if overlay.session_date != catalog.day:
         return empty("No attached stored generation for this trading date.")
     opening,closing = catalog.bounds
@@ -232,11 +239,13 @@ def stored_definition_children(html,catalog,target,rolling_seconds):
     rows = list(parameters)
     if target in (NORMALIZED_TARGET,RAW_TARGET):
         rows.append(("Selected rolling window",f"{rolling_seconds} seconds"))
-        stored_seconds = catalog.rolling_seconds
+        stored_seconds = catalog.rolling_seconds if catalog is not None else None
         if stored_seconds is not None:
             rows.append(("Stored rolling window",f"{stored_seconds} seconds"))
     note = ""
-    if target not in catalog.targets:
+    if catalog is None:
+        note = "No indicator series attached. The calculated table remains available."
+    elif target not in catalog.targets:
         note = "No stored generation for this indicator. The calculated table remains available."
     elif target in (NORMALIZED_TARGET,RAW_TARGET) and catalog.rolling_seconds != rolling_seconds:
         note = "The stored plot requires the stored rolling window. Changing the setting updates the calculated table, not the saved series."
@@ -257,12 +266,18 @@ def rolling_settings_style(target):
     return {"display":"block"} if target in (NORMALIZED_TARGET,RAW_TARGET) else {"display":"none"}
 
 
-def stored_plot_panel(html,dcc,catalog,overlay,*,rolling_seconds=60):
+def stored_plot_panel(html,dcc,catalog,overlay,*,rolling_seconds=60,live_mode=False):
     target = default_plot_target(catalog)
+    explanation = (
+        "Select an indicator in the table. Real Time series are not attached."
+        if live_mode else
+        "Select an indicator in the table. Historical publications through the replay cursor."
+        if catalog is not None else
+        "Select an indicator in the table. No Historical series attached."
+    )
     return html.Section([
-        html.H2("Stored indicator plot"),
-        html.P("Select an indicator in the table. Historical publications through the replay cursor.",
-               className="indicator-explanation"),
+        html.H2("Indicator plot"),
+        html.P(explanation,className="indicator-explanation"),
         dcc.Graph(id="stored-indicator-plot",
                   figure=build_stored_indicator_figure(catalog,overlay,target,
                                                      rolling_seconds=rolling_seconds),

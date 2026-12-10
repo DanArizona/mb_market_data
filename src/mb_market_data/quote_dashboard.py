@@ -1108,6 +1108,8 @@ def create_quote_dashboard(
     view = build_quote_dashboard_view(replay.state)
     controls = _control_values(replay, live_mode=live_mode)
     indicator_open, indicator_close = indicator_session_bounds or (None, None)
+    # The workspace belongs to the selected chart, not to a saved-series attachment.
+    with_indicator_plot = replay.observation_overlay is not None or stored_indicator_catalog is not None
 
     def indicator_children(overlay: ObservationOverlayData | None, rolling_seconds: int = DEFAULT_ROLLING_SECONDS) -> list[Any]:
         baseline = None
@@ -1132,7 +1134,7 @@ def create_quote_dashboard(
             if overlay is not None else None
         )
         children = volume_indicator_children(html, snapshot, live_mode=live_mode,
-                                             selectable=stored_indicator_catalog is not None)
+                                             selectable=with_indicator_plot)
         if stored_indicator_catalog is not None:
             from mb_market_data.overlay_stored_indicators import stored_indicator_summary
             try:
@@ -1143,7 +1145,7 @@ def create_quote_dashboard(
                                        id="stored-indicator-context"))
         return children
 
-    if stored_indicator_catalog is not None:
+    if with_indicator_plot:
         from mb_market_data.overlay_stored_indicator_view import stored_plot_panel, default_plot_target
 
     app = Dash(
@@ -1283,7 +1285,7 @@ def create_quote_dashboard(
             ),
             *([dcc.Store(id="stored-indicator-plot-target",
                          data=default_plot_target(stored_indicator_catalog))]
-              if stored_indicator_catalog is not None else []),
+              if with_indicator_plot else []),
             dcc.Store(id="observation-overlay-reference"),
             dcc.Store(id="observation-overlay-reference-mode", data=False),
             dcc.Store(id="observation-overlay-viewport"),
@@ -1793,7 +1795,7 @@ def create_quote_dashboard(
                                                     value=DEFAULT_ROLLING_SECONDS, inline=True,
                                                     labelStyle={"marginRight": "1rem"},
                                                 ),
-                                            ], className="indicator-panel")] if stored_indicator_catalog is None else []),
+                                            ], className="indicator-panel")] if not with_indicator_plot else []),
                                             html.Section(
                                                 indicator_children(replay.observation_overlay),
                                                 id="indicators-panel",
@@ -1802,11 +1804,11 @@ def create_quote_dashboard(
                                             ),
                                         ],id="indicator-workspace-summary",className="indicator-workspace-summary"),
                                         *([stored_plot_panel(html,dcc,stored_indicator_catalog,
-                                                             replay.observation_overlay)]
-                                          if stored_indicator_catalog is not None else []),
+                                                             replay.observation_overlay,live_mode=live_mode)]
+                                          if with_indicator_plot else []),
                                     ],id="indicator-workspace",
                                       className=("indicator-workspace indicator-workspace-with-plot"
-                                                 if stored_indicator_catalog is not None else "indicator-workspace")),
+                                                 if with_indicator_plot else "indicator-workspace")),
                                 ],
                             ),
                             dcc.Tab(
@@ -2702,15 +2704,17 @@ def create_quote_dashboard(
                 return no_update
             return indicator_children(overlay, rolling_seconds)
 
-        if stored_indicator_catalog is not None:
+        if with_indicator_plot:
             @app.callback(
                 Output("stored-indicator-plot", "figure"),
-                Input("replay-clock", "children"),
+                Input("live-refresh-count" if live_mode else "replay-clock",
+                      "data" if live_mode else "children"),
                 Input("membership-selected-symbol", "data"),
                 Input("indicator-rolling-seconds", "value"),
                 Input("stored-indicator-plot-target", "data"),
                 Input("theme-preference", "data"),
                 *([Input("historical-session-key","data")] if historical_sessions is not None else []),
+                *([Input("historical-refresh-count", "data")] if historical_refresh is not None else []),
             )
             def update_stored_indicator_plot(
                 _clock, selected_symbol, rolling_seconds, target, theme, *_historical,
