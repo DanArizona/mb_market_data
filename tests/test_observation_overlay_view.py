@@ -25,9 +25,10 @@ from mb_market_data.observation_overlay_view import (
     resolve_overlay_time_viewport,
     resolve_reference,
     resolve_halt_segments,
+    resolve_daily_halt_markers,
     selected_reference_from_click,
 )
-from mb_market_data.overlay_halts import OverlayHaltInterval
+from mb_market_data.overlay_halts import OverlayHaltInterval, OverlayHaltResumption
 
 UTC = timezone.utc
 SESSION_DATE = date(2026, 9, 24)
@@ -106,6 +107,135 @@ def overlay() -> ObservationOverlayData:
 
 
 class TestObservationOverlayView(unittest.TestCase):
+    def test_daily_nasdaq_diamond_can_precede_an_in_halt_price_anchor(self) -> None:
+        event = OverlayHaltInterval(
+            datetime(2026, 9, 24, 9, 31, 9, tzinfo=ET),
+            None,
+            "LUDP",
+            datetime(2026, 9, 24, 13, 32, 3, tzinfo=UTC),
+        )
+        value = replace(overlay(), halt_intervals=(event,))
+        self.assertEqual(resolve_halt_segments(value, off_hours=True), ())
+        markers = resolve_daily_halt_markers(value, off_hours=True)
+        self.assertEqual(len(markers), 1)
+        self.assertEqual(markers[0].plotted_at_et.strftime("%H:%M:%S"), "09:32:03")
+        self.assertEqual(markers[0].halted_at_et.strftime("%H:%M:%S"), "09:31:09")
+        self.assertEqual(markers[0].price, 10.4)
+        figure = build_observation_overlay_figure(value)
+        daily = [trace for trace in figure.data
+                 if trace.name == "Nasdaq halt first observed"]
+        self.assertEqual(len(daily), 1)
+        self.assertEqual(daily[0].mode, "markers")
+        self.assertEqual(daily[0].customdata[0][0], "09:31:09.000")
+        self.assertEqual(daily[0].customdata[0][1], "09:32:03.000")
+
+    def test_daily_halt_line_starts_at_nasdaq_time_and_ends_when_report_is_known(self) -> None:
+        start = datetime(2026, 9, 24, 9, 31, 9, tzinfo=ET)
+        first = datetime(2026, 9, 24, 13, 32, 3, tzinfo=UTC)
+        resume = datetime(2026, 9, 24, 9, 36, 9, tzinfo=ET)
+        resume_received = datetime(2026, 9, 24, 13, 37, tzinfo=UTC)
+        event = OverlayHaltInterval(
+            start, resume, "LUDP", first, resume_received,
+            (OverlayHaltResumption(resume, resume_received),),
+        )
+        first_quote = replace(
+            overlay().quote_points[0], available_at_utc=start.astimezone(UTC) + timedelta(seconds=1),
+        )
+        later_quote = replace(
+            first_quote, available_at_utc=first + timedelta(seconds=1),
+            values=MappingProxyType({"quote_last_price": 99.0}),
+        )
+        value = replace(
+            overlay(), halt_intervals=(event,), quote_points=(first_quote, later_quote),
+            replay_time_utc=first - timedelta(microseconds=1),
+        )
+        self.assertEqual(resolve_halt_segments(value, off_hours=True), ())
+        self.assertEqual(resolve_daily_halt_markers(value, off_hours=True), ())
+        value = replace(value, replay_time_utc=first)
+        segment, = resolve_halt_segments(value, off_hours=True)
+        self.assertEqual((segment.start_et, segment.end_et, segment.price),
+                         (start, first.astimezone(ET), 10.4))
+        self.assertIsNone(segment.reported_resumption_et)
+        value = replace(value, replay_time_utc=resume_received - timedelta(microseconds=1))
+        segment, = resolve_halt_segments(value, off_hours=True)
+        self.assertEqual(segment.end_et, value.replay_time_utc.astimezone(ET))
+        self.assertIsNone(segment.reported_resumption_et)
+        value = replace(value, replay_time_utc=resume_received)
+        segment, = resolve_halt_segments(value, off_hours=True)
+        self.assertEqual((segment.end_et, segment.reported_resumption_et), (resume, resume))
+        self.assertEqual(segment.price, 10.4)
+
+    def test_halt_lines_share_one_thinner_legend_trace_with_stable_identity(self) -> None:
+        event = OverlayHaltInterval(
+            datetime(2026, 9, 24, 9, 30, tzinfo=ET),
+            datetime(2026, 9, 24, 9, 31, tzinfo=ET), "LUDP",
+            datetime(2026, 9, 24, 13, 30, 10, tzinfo=UTC),
+            datetime(2026, 9, 24, 13, 31, 10, tzinfo=UTC),
+        )
+        value = replace(overlay(), halt_intervals=(event,))
+        first_figure = build_observation_overlay_figure(value)
+        first_line, = [trace for trace in first_figure.data
+                       if trace.name == "Nasdaq halts"]
+        second = OverlayHaltInterval(
+            datetime(2026, 9, 24, 9, 32, tzinfo=ET), None, "M",
+            datetime(2026, 9, 24, 13, 32, 10, tzinfo=UTC),
+        )
+        second_quote = replace(value.quote_points[0],
+                               available_at_utc=datetime(2026, 9, 24, 13, 32, 5, tzinfo=UTC))
+        updated = build_observation_overlay_figure(replace(
+            value, halt_intervals=(event, second),
+            quote_points=(*value.quote_points, second_quote), candles=(), cache=None,
+        ))
+        lines = [trace for trace in updated.data
+                 if trace.name == "Nasdaq halts"]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(first_line.uid, lines[0].uid)
+        self.assertEqual(first_line.legendgroup, lines[0].legendgroup)
+        self.assertTrue(lines[0].showlegend)
+        self.assertEqual(lines[0].line.color, "#C3C3C3")
+        self.assertEqual(lines[0].line.width, 3.5)
+        self.assertFalse(lines[0].connectgaps)
+        self.assertEqual(list(lines[0].x), [event.start_et, event.end_et, None,
+                                          second.start_et, value.replay_time_utc.astimezone(ET), None])
+        self.assertEqual(list(lines[0].y), [10.4, 10.4, None, 10.4, 10.4, None])
+        self.assertEqual(lines[0].customdata[0][1], "09:30:00.000")
+        self.assertEqual(lines[0].customdata[3][1], "09:32:00.000")
+        self.assertEqual(first_figure.layout.uirevision, updated.layout.uirevision)
+        diamond, = [trace for trace in updated.data if trace.name == "Nasdaq halt first observed"]
+        self.assertEqual(diamond.marker.color, "#C3C3C3")
+        self.assertEqual(diamond.marker.line.color, "#C3C3C3")
+        self.assertNotIn(diamond.legendgroup, [trace.legendgroup for trace in lines])
+        last_quote_index = max(index for index, trace in enumerate(updated.data)
+                               if trace.name.endswith(" quote"))
+        first_line_index = next(index for index, trace in enumerate(updated.data)
+                                if trace.uid == lines[0].uid)
+        self.assertGreater(first_line_index, last_quote_index)
+        empty = build_observation_overlay_figure(replace(value, halt_intervals=()))
+        empty_line, = [trace for trace in empty.data if trace.name == "Nasdaq halts"]
+        self.assertEqual(empty_line.uid, first_line.uid)
+        self.assertFalse(empty_line.showlegend)
+        self.assertEqual(tuple(empty_line.x), (None,))
+        self.assertEqual(tuple(empty_line.y), (None,))
+
+    def test_daily_nasdaq_marker_waits_for_actual_quote_anchor(self) -> None:
+        event = OverlayHaltInterval(
+            datetime(2026, 9, 24, 9, 31, 9, tzinfo=ET),
+            None,
+            "LUDP",
+            datetime(2026, 9, 24, 13, 32, 3, tzinfo=UTC),
+        )
+        later = replace(
+            overlay().quote_points[0],
+            available_at_utc=datetime(2026, 9, 24, 13, 33, tzinfo=UTC),
+        )
+        value = replace(overlay(), halt_intervals=(event,), quote_points=(later,))
+        markers = resolve_daily_halt_markers(value, off_hours=True)
+        self.assertEqual(len(markers), 1)
+        self.assertEqual(markers[0].plotted_at_et.strftime("%H:%M:%S"), "09:33:00")
+        self.assertEqual(resolve_daily_halt_markers(
+            replace(value, quote_points=()), off_hours=True
+        ), ())
+
     def test_halt_segment_uses_first_in_halt_quote_and_recorded_release(self) -> None:
         value = overlay()
         halt = OverlayHaltInterval(
@@ -177,6 +307,7 @@ class TestObservationOverlayView(unittest.TestCase):
                 "5-minute OHLC",
                 "Volume",
                 "Focus quote",
+                "Nasdaq halts",
                 "Navigator host",
             ),
         )
@@ -187,14 +318,22 @@ class TestObservationOverlayView(unittest.TestCase):
         self.assertEqual(figure.data[0].xaxis, "x3")
         self.assertEqual(figure.data[1].xaxis, "x2")
         self.assertEqual(figure.data[2].xaxis, "x3")
-        self.assertEqual(figure.data[3].xaxis, "x3")
-        self.assertEqual(figure.data[3].yaxis, "y3")
-        self.assertFalse(figure.data[3].showlegend)
-        self.assertEqual(figure.data[3].hoverinfo, "skip")
-        self.assertEqual(figure.data[3].opacity, 0)
+        navigator, = [trace for trace in figure.data if trace.name == "Navigator host"]
+        self.assertEqual(navigator.xaxis, "x3")
+        self.assertEqual(navigator.yaxis, "y3")
+        self.assertFalse(navigator.showlegend)
+        self.assertEqual(navigator.hoverinfo, "skip")
+        self.assertEqual(navigator.opacity, 0)
         self.assertEqual(figure.layout.yaxis.title.text, "Price")
         self.assertEqual(figure.layout.yaxis2.title.text, "Volume")
         self.assertFalse(figure.layout.yaxis3.visible)
+
+    def test_price_volume_gap_increases_without_moving_volume_or_navigator(self) -> None:
+        figure = build_observation_overlay_figure(overlay())
+        price_to_volume = figure.layout.yaxis.domain[0] - figure.layout.yaxis2.domain[1]
+        volume_to_navigator = figure.layout.yaxis2.domain[0] - figure.layout.yaxis3.domain[1]
+        self.assertGreater(price_to_volume, 0.07)
+        self.assertAlmostEqual(volume_to_navigator, 0.025, places=3)
 
     def test_centers_candles_and_volume_on_five_minute_intervals(self) -> None:
         figure = build_observation_overlay_figure(overlay())
@@ -207,6 +346,80 @@ class TestObservationOverlayView(unittest.TestCase):
         self.assertEqual(tuple(figure.data[1].x), expected)
         self.assertEqual(figure.data[0].increasing.line.color, "#1A6B57")
         self.assertEqual(figure.data[0].decreasing.line.color, "#803D43")
+
+    def test_single_regular_candle_has_interval_width_without_changing_ohlcv(self) -> None:
+        for opening, closing, color in (
+            (10.25, 10.75, "#1A6B57"),
+            (10.75, 10.25, "#803D43"),
+            (10.5, 10.5, "#1A6B57"),
+        ):
+            with self.subTest(open=opening, close=closing):
+                evidence = overlay()
+                candle = replace(evidence.candles[1], open=opening, close=closing)
+                evidence = replace(
+                    evidence, candles=(evidence.candles[0], candle), quote_points=(),
+                )
+                figure = build_observation_overlay_figure(
+                    evidence, off_hours=False, shift_hover=True,
+                )
+                native, volume = figure.data[:2]
+                bodies = [
+                    (index, trace) for index, trace in enumerate(figure.data)
+                    if trace.type == "bar" and trace.name == "5-minute OHLC"
+                ]
+                self.assertEqual(len(bodies), 1)
+                body_index, body = bodies[0]
+                self.assertEqual(native.type, "candlestick")
+                self.assertEqual(tuple(native.x), (candle.start_et + timedelta(minutes=2.5),))
+                self.assertEqual(tuple(body.x), tuple(native.x))
+                self.assertEqual(tuple(volume.x), tuple(native.x))
+                self.assertEqual(tuple(native.open), (opening,))
+                self.assertEqual(tuple(native.close), (closing,))
+                self.assertEqual((tuple(native.low), tuple(native.high)), ((10.0,), (11.0,)))
+                self.assertEqual(tuple(volume.y), (200,))
+                # Match the existing two-candle geometry on a date axis.
+                self.assertEqual(body.width, 147_000)
+                self.assertEqual(volume.width, 240_000)
+                self.assertEqual(tuple(body.base), (min(opening, closing),))
+                self.assertEqual(tuple(body.y), (abs(closing - opening),))
+                self.assertEqual(body.marker.line.color, color)
+                self.assertEqual(body.marker.line.width, 2)
+                self.assertFalse(body.showlegend)
+                self.assertEqual(body.legendgroup, native.legendgroup)
+                self.assertEqual((body.xaxis, body.yaxis), ("x3", "y"))
+                self.assertEqual(body.customdata, native.customdata)
+                self.assertEqual(body.hovertemplate, volume.hovertemplate)
+                self.assertEqual(body.meta["overlay_hover"], volume.meta["overlay_hover"])
+                self.assertNotIn("%{open}", body.hovertemplate)
+                self.assertIn("%{customdata[1]}", body.hovertemplate)
+                navigator_low, navigator_high = figure.layout.xaxis3.rangeslider.yaxis.range
+                self.assertGreater(navigator_low, 9.0)  # body height is not a price
+                self.assertLess(navigator_low, candle.low)
+                self.assertGreater(navigator_high, candle.high)
+                for field in ("open", "high", "low", "close"):
+                    selected = selected_reference_from_click(
+                        evidence,
+                        {"points": [{"curveNumber": body_index, "pointNumber": 0}]},
+                        figure.to_plotly_json(), field,
+                    )
+                    self.assertEqual(selected["price"], getattr(candle, field))
+                    self.assertEqual(
+                        datetime.fromisoformat(selected["available_at_utc"]).astimezone(UTC),
+                        candle.end_et.astimezone(UTC),
+                    )
+                next_candle = replace(candle, start_et=candle.end_et)
+                later = replace(
+                    evidence, candles=(*evidence.candles, next_candle),
+                    replay_time_utc=next_candle.end_et.astimezone(UTC),
+                )
+                two = build_observation_overlay_figure(later, off_hours=False)
+                self.assertFalse(any(
+                    trace.type == "bar" and trace.name == "5-minute OHLC"
+                    for trace in two.data
+                ))
+                self.assertEqual(two.data[0].customdata[0], native.customdata[0])
+                self.assertEqual(tuple(two.data[0].open), (opening, opening))
+                self.assertEqual(two.data[1].width, volume.width)
 
     def test_applies_independent_quote_point_display_styles(self) -> None:
         figure = build_observation_overlay_figure(
@@ -351,6 +564,78 @@ class TestObservationOverlayView(unittest.TestCase):
         self.assertEqual(reference_lines[0].line.width, 1)
         self.assertEqual(reference_lines[0].line.color, "rgba(241,185,93,0.7)")
         self.assertIn("dash", {shape.line.dash for shape in reference_lines})
+
+    def test_quote_only_percent_axis_uses_causal_provider_reported_open(self) -> None:
+        evidence = overlay()
+        raw = evidence.quote_points[0]
+        point = replace(raw, response_received_at_utc=raw.available_at_utc,
+                        values=MappingProxyType({
+                            "quote_last_price": 10.4, "quote_open_price": 10.0,
+                            "realtime": 1,
+                            "regular_market_trade_time_ms": int(raw.available_at_utc.timestamp()*1000),
+                        }))
+        quote_only = replace(evidence, cache=None, candles=(), quote_points=(point,))
+        self.assertEqual(default_reference(quote_only),
+                         (10.0, "09:30:05 ET provider-reported quote open"))
+        zoom = {"yaxis.range": [9.5, 10.5]}
+        price = build_observation_overlay_figure(quote_only, units="price", relayout_data=zoom)
+        percent = build_observation_overlay_figure(quote_only, units="percent", relayout_data=zoom)
+        self.assertEqual(percent.layout.yaxis.title.text, "Change from reference")
+        self.assertEqual(percent.layout.yaxis.tickmode, "array")
+        self.assertIn("0%", percent.layout.yaxis.ticktext)
+        self.assertEqual(tuple(price.layout.yaxis.range), tuple(percent.layout.yaxis.range))
+        self.assertEqual(price.layout.uirevision, percent.layout.uirevision)
+        self.assertEqual(
+            [tuple(trace.y) for trace in price.data],
+            [tuple(trace.y) for trace in percent.data],
+        )
+        # A later visible candle supersedes the fallback; a valid explicit
+        # reference supersedes both.
+        with_candle = replace(evidence, quote_points=(point,))
+        self.assertEqual(default_reference(with_candle), (10.25, "09:30 ET candle open"))
+        selected = {"session_date": evidence.session_date.isoformat(),
+                    "symbol": evidence.symbol, "available_at_utc": point.available_at_utc.isoformat(),
+                    "price": 10.4, "label": "Selected quote"}
+        self.assertEqual(resolve_reference(with_candle, selected), (10.4, "Selected quote"))
+        future_candle = replace(with_candle, replay_time_utc=point.available_at_utc)
+        self.assertEqual(default_reference(future_candle), default_reference(quote_only))
+
+    def test_missing_invalid_or_future_quote_open_does_not_invent_percent_reference(self) -> None:
+        evidence = overlay()
+        raw = evidence.quote_points[0]
+        values = {"quote_last_price": 10.4, "quote_open_price": 10.0,
+                  "realtime": 1,
+                  "regular_market_trade_time_ms": int(raw.available_at_utc.timestamp()*1000)}
+        point = replace(raw, response_received_at_utc=raw.available_at_utc, values=values)
+        for bad in (
+            replace(point, values=dict(values, quote_open_price=None)),
+            replace(point, values=dict(values, quote_open_price=0)),
+            replace(point, values=dict(values, quote_open_price=True)),
+            replace(point, values=dict(values, quote_open_price=float("nan"))),
+            replace(point, values=dict(values, realtime=0)),
+            replace(point, status="invalid"),
+            replace(point, response_received_at_utc=None),
+            replace(point, response_received_at_utc=point.available_at_utc + timedelta(seconds=1)),
+            replace(point, values=dict(values, regular_market_trade_time_ms=
+                int((point.available_at_utc-timedelta(days=1)).timestamp()*1000))),
+            replace(point, values=dict(values, regular_market_trade_time_ms=
+                int((point.available_at_utc+timedelta(seconds=1)).timestamp()*1000))),
+            replace(point, available_at_utc=evidence.replay_time_utc+timedelta(seconds=1)),
+        ):
+            with self.subTest(point=bad):
+                quote_only = replace(evidence, cache=None, candles=(), quote_points=(bad,))
+                self.assertIsNone(default_reference(quote_only))
+        quote_only = replace(evidence, cache=None, candles=(), quote_points=(raw,))
+        figure = build_observation_overlay_figure(quote_only, units="percent")
+        self.assertEqual(figure.layout.yaxis.title.text, "Price (0% reference unavailable)")
+        self.assertEqual(figure.layout.yaxis.tickmode, "auto")
+        self.assertIsNone(figure.layout.yaxis.ticktext)
+        selected = {"session_date": evidence.session_date.isoformat(),
+                    "symbol": evidence.symbol, "available_at_utc": raw.available_at_utc.isoformat(),
+                    "price": 10.4, "label": "Selected quote"}
+        self.assertEqual(resolve_reference(quote_only, selected), (10.4, "Selected quote"))
+        explicit = build_observation_overlay_figure(quote_only, units="percent", selected_reference=selected)
+        self.assertEqual(explicit.layout.yaxis.title.text, "Change from reference")
 
     def test_off_hours_filter_and_reference_causality(self) -> None:
         evidence = overlay()

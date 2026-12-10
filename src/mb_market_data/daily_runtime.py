@@ -26,12 +26,14 @@ from uuid import uuid4
 import warnings
 
 from .daily_flow import (ET, make_plan, validate_start, ensure_opening, acquire_selection,
-                         publish_selection, build_next_opening, read_revision)
+                         publish_selection, build_next_opening, read_revision, configure_late_start, selection_effective_at)
 from .acquisition_health import HealthConfig, inspect_health, operation_lock, atomic_json, atomic_text
 from .daily_worker_liveness import OwnerHeartbeatGuard, WorkerControl
 from .daily_authorization import AuthorizationFailure, failure_report, format_report, prepare_client
 from .daily_hot_seed import configure as configure_hot, validate_seeds, publish_seeds, seed_is_published
 from .daily_attended_auth import attended_prepare
+from .daily_history import configure_next_history, next_history_deadline, prepare_next_history
+from .daily_admission_history import ROLE as ADMISSION_HISTORY, configure_admission_history, cutoff as admission_cutoff
 from . import daily_health
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -108,6 +110,26 @@ class BackoffClient:
         except Exception:
             self.retry_at=self.clock()+2;self.report('TRANSIENT_ERROR')
             raise RuntimeError('Transient provider request failure') from None
+        code=getattr(response,'status_code',None)
+        if code in (401,403):
+            self.authorization_required=True;self.report('AUTHORIZATION_REQUIRED')
+        elif code==429:
+            try:delay=float(getattr(response,'headers',{}).get('Retry-After',30))
+            except (TypeError,ValueError):delay=30
+            self.retry_at=self.clock()+min(300,max(30,delay));self.report('RATE_LIMIT_BACKOFF')
+        else:self.report('AVAILABLE')
+        return response
+    def price_history(self, *args, **kwargs):
+        """Bounded OHLCV provider request with quote-worker authorization gates."""
+        if self.stop_requested():raise InterruptedError('Owning session stopped')
+        if self.authorization_required:
+            raise RuntimeError('API paused: authorization required')
+        if self.clock()<self.retry_at:
+            raise RuntimeError('API paused: provider backoff')
+        try:response=self.client.price_history(*args,**kwargs)
+        except Exception:
+            self.retry_at=self.clock()+2;self.report('TRANSIENT_ERROR')
+            raise RuntimeError('Transient OHLCV provider request failure') from None
         code=getattr(response,'status_code',None)
         if code in (401,403):
             self.authorization_required=True;self.report('AUTHORIZATION_REQUIRED')
@@ -295,6 +317,11 @@ def readable_status(value):
            ('Cadence: interleaved-v1 | Hot: operator test seeds' if value.get('hot_activated') else 'Cadence: interleaved-v1 | Hot: not activated by this launcher'),
            'Selection: '+str(value.get('selection_status','WAITING FOR 09:25 ET')),
            'Next r0: '+str(value.get('next_session_status','NOT DUE'))]
+    if value.get('late_start'):
+        lines.insert(1,'LATE START / PARTIAL SESSION: morning polling slots remain missing.')
+        lines.insert(4,'Late selection: '+str(value.get('late_selection_at'))+' | effective '+str(value.get('selection_effective_at')))
+    if 'next_history_status' in value:
+        lines.append('Next history: '+str(value['next_history_status']))
     health=value.get('health',{})
     if health.get('journal_read')=='UNAVAILABLE' or health.get('error_type'):
         lines.append('HEALTH READ UNAVAILABLE: '+str(health.get('journal_error') or health.get('error_type')))
@@ -317,10 +344,68 @@ def readable_status(value):
     for role,item in value.get('services',{}).items():
         record=item.get('status',{})
         lines.append(role.upper()+': '+str(record.get('state','STARTING'))+' | PID '+str(item.get('pid'))+' | exit '+str(item.get('exit_code')))
+        if role=='nasdaq' and record.get('startup_catchup',{}).get('state') not in (None,'NOT_APPLICABLE'):
+            catchup=record['startup_catchup']
+            lines.append('  Startup catch-up: '+str(catchup.get('state'))+
+                ' | Candidates '+str(catchup.get('candidate_count','?'))+
+                ' | '+json.dumps(catchup.get('counts',{}),sort_keys=True))
+        if role==ADMISSION_HISTORY and record:
+            lines.append('  History reservations: '+str(record.get('request_reservations','?'))+'/'+str(record.get('max_requests','?'))+
+                ' | Ready '+str(record.get('ready_symbols','?'))+' | Pending '+str(len(record.get('pending_symbols',[]))))
+            if record.get('reason') or record.get('error_type'):lines.append('  '+str(record.get('reason') or record.get('error_type')))
+        if role=='ohlcv' and record:
+            lines.append('  Selected symbol: '+str(record.get('symbol') or 'NONE'))
+            saved=record.get('last_success') or {}
+            if saved:
+                lines.append('  Last saved candles: '+str(saved.get('symbol'))+
+                    ' | latest completed '+str(saved.get('latest_candle_end_et'))+
+                    ' | acquired '+str(saved.get('acquired_at_utc')))
+                if saved.get('symbol')!=record.get('symbol'):
+                    lines.append('  Last saved acquisition is for a different selection.')
+            else:lines.append('  No successful acquisition recorded by this worker yet.')
+            attempt=record.get('last_attempt') or {}
+            if attempt.get('error_type'):
+                lines.append('  Last request: '+str(attempt.get('symbol'))+' '+str(attempt.get('state'))+
+                    ' | '+str(attempt.get('error_type'))+' | '+str(attempt.get('at')))
     if value.get('authorization'):lines.append(format_report(value['authorization']))
     if value.get('error') and not value.get('authorization'):lines.append('ERROR: '+value['error'])
     lines.append('Viewer is read-only. Stop collection and Exit session are separate commands.')
     return '\n'.join(lines)+'\n'
+
+
+def _owned_postclose_receipt(root, name, *, worker_pid, owner_pid):
+    """An earlier invocation's status cannot extend this child's deadline."""
+    try:
+        receipt = read_json(root / name)
+    except (OSError, ValueError, TypeError):
+        return None
+    if (isinstance(receipt, dict) and receipt.get('worker_pid') == worker_pid
+            and receipt.get('owner_pid') == owner_pid):
+        return receipt
+    return None
+
+
+def _postclose_receipts(root, proc, owner_pid, *, previous=(None,None)):
+    records = []
+    for name, prior in zip(('postclose-status.json', 'next-history-status.json'), previous):
+        receipt = _owned_postclose_receipt(root, name, worker_pid=proc.pid, owner_pid=owner_pid)
+        # Retain a previously verified current-invocation receipt if a brief
+        # filesystem read conflict prevents reading its latest replacement.
+        if (receipt is None and isinstance(prior,dict) and prior.get('worker_pid') == proc.pid
+                and prior.get('owner_pid') == owner_pid):
+            receipt = prior
+        records.append(receipt)
+    return tuple(records)
+
+
+def _r0_ready(receipt):
+    return isinstance(receipt, dict) and receipt.get('status') == 'READY'
+
+
+def _history_final_status(receipt, *, reason):
+    if receipt and receipt.get('status') in ('READY', 'INCOMPLETE'):
+        return receipt
+    return dict(receipt or {}, status='INCOMPLETE', detail=reason)
 
 
 def run_controller(plan,password,*,resume=False):
@@ -329,13 +414,22 @@ def run_controller(plan,password,*,resume=False):
     deadline=datetime.fromisoformat(plan['selection_deadline'])
     post_due=schedule_close+timedelta(seconds=plan['postclose_delay_seconds'])
     post_stop=schedule_close+timedelta(seconds=plan['postclose_window_seconds'])
+    history_enabled='next_history_max_requests' in plan
+    history_stop=next_history_deadline(plan) if history_enabled else post_stop
     value={'session_date':plan['session_date'],'pid':os.getpid(),'phase':'STARTING','implementation':IMPLEMENTATION,
            'selection_status':'WAITING FOR 09:25 ET','next_session_status':'NOT DUE'}
+    if plan.get('late_start'):
+        value.update(late_start=True,coverage_policy=plan['coverage_policy'],
+            late_selection_at=plan['snapshot_at'],selection_effective_at=plan['selection_effective_at'],
+            selection_status='WAITING FOR LATE SELECTION')
+    if history_enabled:value['next_history_status']='NOT DUE'
     channels=tuple(plan.get('channels',('uni','focus')))
     channel_generations={c:0 for c in channels}
     value['hot_activated']=plan.get('hot_activated',False)
     monitor=None
     post_started=False;selection_finished=False;stop_collection=False
+    roster, history = None, None
+    admission_started=False;admission_launch_error=None
     def status_write(path,payload,*,text=False):
         try:
             (atomic_text if text else atomic_json)(path,payload)
@@ -374,18 +468,22 @@ def run_controller(plan,password,*,resume=False):
                 if health_state.get('owner_pid')==os.getpid():value['monitor_status']=health_state['state'] if monitor.poll() is None else 'EXITED '+str(monitor.returncode)
             except (OSError,ValueError,TypeError,KeyError):pass
         value['services']={}
-        for role in ('membership','nasdaq'):
+        for role in ('membership','nasdaq','ohlcv',ADMISSION_HISTORY):
             proc=tasks.get(role)
             if proc is not None:
                 try:record=read_json(root/role/'status.json')
                 except (OSError,ValueError,TypeError):record={}
                 value['services'][role]={'pid':proc.pid,'exit_code':proc.poll(),
-                    'status':record if record.get('pid')==proc.pid else {}}
+                    'status':record if isinstance(record,dict) and record.get('pid')==proc.pid and (role!=ADMISSION_HISTORY or record.get('owner_pid')==os.getpid()) else {}}
+        if admission_launch_error is not None:
+            value['services'][ADMISSION_HISTORY]={'pid':None,'exit_code':None,'status':{'state':'UNAVAILABLE','error_type':admission_launch_error}}
         value['phase']=collection_phase(value)
         status_write(root/'status.json',value)
         status_write(root/'STATUS.txt',readable_status(value),text=True)
     def launch_services():
         if not plan.get('membership_control') or not selection_finished or now()>=schedule_close:
+            return
+        if plan.get('late_start') and now()<selection_effective_at(plan):
             return
         if not (root/'selection'/'publication.json').is_file():
             return
@@ -393,11 +491,47 @@ def run_controller(plan,password,*,resume=False):
             if role not in tasks:
                 tasks[role]=spawn(role,plan_file,password,root/(role+'.log'))
     def restart_service(role):
+        if plan.get('late_start') and now()<selection_effective_at(plan):return
         old=tasks.get(role)
         if old is not None and old.poll() is None:return
+        if role=='ohlcv':
+            if not plan.get('overlay_ohlcv_enabled') or stop_collection or now()>=schedule_close:return
+            if not selection_finished or not (root/'selection'/'r1.json').is_file():return
+            tasks[role]=spawn(role,plan_file,password,root/(role+'.log'))
+            return
         if role=='nasdaq' and not plan.get('automatic_nasdaq'):return
         if not plan.get('membership_control') or not selection_finished or now()>=schedule_close:return
         tasks[role]=spawn(role,plan_file,password,root/(role+'.log'))
+    def launch_ohlcv():
+        # Experimental only, explicit plan opt-in. The read-only viewer never
+        # starts an authenticated worker and does not create this plan flag.
+        if not plan.get('overlay_ohlcv_enabled') or not selection_finished or stop_collection:
+            return
+        if not value['selection_status'].startswith(('READY', 'DEGRADED')):
+            return
+        if not (root/'selection'/'r1.json').is_file() or now()>=schedule_close:
+            return
+        if plan.get('late_start') and now()<selection_effective_at(plan):
+            return
+        if 'ohlcv' not in tasks:
+            tasks['ohlcv']=spawn('ohlcv',plan_file,password,root/'ohlcv.log')
+    def launch_admission_history():
+        nonlocal admission_started,admission_launch_error
+        if admission_started or 'admission_history_max_requests' not in plan or stop_collection:
+            return
+        if not selection_finished or not value['selection_status'].startswith(('READY','DEGRADED')):
+            return
+        if not (root/'selection'/'r1.json').is_file() or not datetime.fromisoformat(plan['opens_at'])<=now()<admission_cutoff(plan):
+            return
+        if plan.get('late_start') and now()<selection_effective_at(plan):
+            return
+        admission_started=True
+        try:
+            tasks[ADMISSION_HISTORY]=spawn(ADMISSION_HISTORY,plan_file,password,root/(ADMISSION_HISTORY+'.log'))
+        except Exception as error:
+            # Optional worker failure must never abort the daily controller.
+            admission_launch_error=type(error).__name__
+            print('ADMISSION HISTORY LAUNCH UNAVAILABLE:',admission_launch_error,flush=True)
     def launch_channel(channel):
         old=workers.get(channel)
         if old and old['proc'].poll() is None:return
@@ -468,11 +602,20 @@ def run_controller(plan,password,*,resume=False):
             while True:
                 current=now()
                 if (root/'exit.request').exists():
-                    value['phase']='EXIT_REQUESTED';value['next_session_status']='CANCELLED BY OPERATOR';break
+                    value['phase']='EXIT_REQUESTED'
+                    if history_enabled and post_started:
+                        roster, history = _postclose_receipts(root, tasks['postclose'], os.getpid(), previous=(roster,history))
+                        value['next_session_status'] = roster if _r0_ready(roster) else 'CANCELLED BY OPERATOR'
+                        value['next_history_status'] = _history_final_status(history, reason='Operator exit requested')
+                    else:
+                        value['next_session_status']='CANCELLED BY OPERATOR'
+                    break
                 if (root/'resume-collection.request').exists():
                     (root/'resume-collection.request').unlink()
                     if current<schedule_close:
                         (root/'stop.request').unlink(missing_ok=True);stop_collection=False
+                        if tasks.get('ohlcv') is not None and tasks['ohlcv'].poll() is not None:
+                            tasks.pop('ohlcv', None)  # explicit collection resume
                         launch_channel('uni')
                         if selection_finished and (root/'selection'/'r1.json').exists():launch_channel('focus')
                         if plan.get('hot_activated') and seed_is_published(plan):launch_channel('hot')
@@ -502,10 +645,11 @@ def run_controller(plan,password,*,resume=False):
                                     'at':current.isoformat(),'proposal_preserved':result.get('proposal')})
                         else:value['selection_status']='FOCUS UNAVAILABLE; inspect selection.log'
                     elif current>=deadline:
-                        # Stop acquisition before opening; partial responses remain
-                        # on disk when available. Do not start a late reranking.
+                        # Stop selection at its explicit deadline; partial responses remain
+                        # on disk. Do not retry/rerank outside that window.
                         proc.terminate();proc.wait(timeout=10)
-                        selection_finished=True;value['selection_status']='FOCUS UNAVAILABLE; 09:29 deadline'
+                        selection_finished=True;value['selection_status']=('FOCUS UNAVAILABLE; late selection deadline'
+                            if plan.get('late_start') else 'FOCUS UNAVAILABLE; 09:29 deadline')
                 for channel in channels:
                     request=root/f'restart-{channel}.request'
                     if request.exists():
@@ -514,25 +658,56 @@ def run_controller(plan,password,*,resume=False):
                             if channel=='uni' or (channel=='focus' and value['selection_status'].startswith(('READY','DEGRADED'))) or (channel=='hot' and seed_is_published(plan)):
                                 launch_channel(channel)
                 launch_services()
-                for role in ('membership','nasdaq'):
+                launch_ohlcv()
+                launch_admission_history()
+                for role in ('membership','nasdaq','ohlcv'):
                     request=root/('restart-'+role+'.request')
                     if request.exists():
                         request.unlink();restart_service(role)
                 # Post-close is independent of worker success and missing slots.
                 if current>=post_due and not post_started:
                     post_started=True;value['next_session_status']='BUILDING'
+                    # Normally the optional worker exits a minute before close.
+                    # Retire a lingering owned handle without blocking r0.
+                    optional=tasks.get(ADMISSION_HISTORY)
+                    if optional is not None and optional.poll() is None:
+                        try:optional.terminate()
+                        except OSError:print('ADMISSION HISTORY TERMINATE UNAVAILABLE',flush=True)
                     tasks['postclose']=spawn('postclose',plan_file,password,root/'postclose.log')
                 if post_started:
                     proc=tasks['postclose']
-                    if proc.poll() is not None:
-                        receipt=root/'postclose-status.json'
-                        value['next_session_status']=read_json(receipt) if receipt.is_file() else 'INCOMPLETE; inspect postclose.log'
-                        value['phase']='FINISHED' if isinstance(value['next_session_status'],dict) and value['next_session_status'].get('status')=='READY' else 'FINISHED_WITH_FINDINGS'
-                        publish();break
-                    if current>=post_stop:
-                        proc.terminate();proc.wait(timeout=10)
-                        value['next_session_status']='INCOMPLETE; preparation timeout; files preserved'
-                        value['phase']='FINISHED_WITH_FINDINGS';publish();break
+                    if history_enabled:
+                        finished = proc.poll() is not None
+                        roster, history = _postclose_receipts(root, proc, os.getpid(), previous=(roster,history))
+                        if roster is not None:value['next_session_status']=roster
+                        if history is not None:value['next_history_status']=history
+                        # Keep the original deadline until the actual r0 is
+                        # published by this child. Only then grant the history
+                        # phase its own bounded window.
+                        timed_out = current >= (history_stop if _r0_ready(roster) else post_stop)
+                        if finished or timed_out:
+                            if not finished:
+                                proc.terminate();proc.wait(timeout=10)
+                                roster, history = _postclose_receipts(root, proc, os.getpid(), previous=(roster,history))
+                            value['next_session_status'] = (roster if roster is not None else
+                                'INCOMPLETE; preparation timeout; files preserved' if timed_out else
+                                'INCOMPLETE; inspect postclose.log')
+                            value['next_history_status'] = _history_final_status(
+                                history, reason='History deadline; saved evidence retained' if timed_out
+                                else 'History not completed; inspect postclose.log')
+                            value['phase'] = ('FINISHED' if _r0_ready(roster) and
+                                value['next_history_status'].get('status') == 'READY' and not plan.get('late_start') else 'FINISHED_WITH_FINDINGS')
+                            publish();break
+                    else:
+                        if proc.poll() is not None:
+                            receipt=root/'postclose-status.json'
+                            value['next_session_status']=read_json(receipt) if receipt.is_file() else 'INCOMPLETE; inspect postclose.log'
+                            value['phase']='FINISHED' if _r0_ready(value['next_session_status']) and not plan.get('late_start') else 'FINISHED_WITH_FINDINGS'
+                            publish();break
+                        if current>=post_stop:
+                            proc.terminate();proc.wait(timeout=10)
+                            value['next_session_status']='INCOMPLETE; preparation timeout; files preserved'
+                            value['phase']='FINISHED_WITH_FINDINGS';publish();break
                 value['phase']=('POST_CLOSE' if current>=schedule_close else
                     'COLLECTION_STOPPED; PREPARATION STILL ARMED' if stop_collection else
                     'COLLECTING' if current>=datetime.fromisoformat(plan['opens_at']) else 'WAITING_FOR_OPEN')
@@ -555,6 +730,8 @@ def run_controller(plan,password,*,resume=False):
                 value['workers'][channel].update(pid=item['proc'].pid,exit_code=item['proc'].poll())
             try:value['health']=health_snapshot(plan,workers)
             except Exception:pass
+            if ADMISSION_HISTORY in tasks and ADMISSION_HISTORY in value.get('services',{}):
+                value['services'][ADMISSION_HISTORY]['exit_code']=tasks[ADMISSION_HISTORY].poll()
             value['final_status']=True
             status_write(root/'owner.json',{'pid':os.getpid(),'at':value['at'],'active':False})
             status_write(root/'status.json',value);status_write(root/'STATUS.txt',readable_status(value),text=True)
@@ -566,18 +743,77 @@ def run_controller(plan,password,*,resume=False):
     return 0
 
 
+def _run_postclose(client, plan, *, root, owner_pid, stop, clock=now):
+    """Publish roster outcome first, then optional independent history outcome."""
+    enabled = 'next_history_max_requests' in plan
+    identity = {'worker_pid': os.getpid(), 'owner_pid': owner_pid} if enabled else {}
+    try:
+        result = build_next_opening(client, plan, clock=clock)
+        atomic_json(root/'postclose-status.json', dict(result, **identity))
+    except Exception as err:
+        atomic_json(root/'postclose-status.json', dict(identity, status='INCOMPLETE',
+            error_type=type(err).__name__, detail='Review postclose output; old roster and partial evidence retained'))
+        raise
+    if not enabled:
+        return
+
+    def publish(value):
+        atomic_json(root/'next-history-status.json', dict(value, **identity, at=clock().isoformat()))
+
+    def stop_reason():
+        if stop():
+            return 'OWNER_STOP'
+        if client.authorization_required:
+            return 'AUTHORIZATION_REQUIRED'
+        if client.clock() < client.retry_at:
+            return 'PROVIDER_BACKOFF'
+        return None
+
+    try:
+        roster_deadline = datetime.fromisoformat(plan['closes_at']) + timedelta(seconds=plan['postclose_window_seconds'])
+        if clock() >= roster_deadline:
+            publish({'status':'INCOMPLETE','target_session':plan['next_session'],
+                     'detail':'Roster preparation used its original deadline; history not started'})
+            return
+        report = prepare_next_history(client, plan, result, clock=clock,
+                                      stop_reason=stop_reason, progress=publish)
+        report_path = root/'next-history-report.json'
+        atomic_json(report_path, report)
+        summary = {key:report[key] for key in (
+            'target_session','requested_symbols','processed_symbols','ready_symbols',
+            'application_price_history_attempts','max_requests','stop_reason') if key in report}
+        publish(dict(summary,status=report['result'],report_path=str(report_path)))
+    except Exception as error:
+        # Never overwrite a successful r0 receipt with a history error.
+        publish({'status':'INCOMPLETE','target_session':plan['next_session'],
+                 'error_type':type(error).__name__,
+                 'detail':'History preparation incomplete; published roster and saved history retained'})
+        print('NEXT HISTORY INCOMPLETE:',type(error).__name__,flush=True)
+
+
 def child_main(args):
     plan=read_json(args.plan_file);password=None if args.role=='nasdaq' else secret_receive();root=Path(plan['state_root'])
     try:
         if args.role=='controller':return run_controller(plan,password,resume=args.resume)
         if args.role in ('uni','focus','hot'):return run_worker(plan,password,args.role,args.generation,args.owner_pid)
         stop=WorkerControl(root,owner_pid=args.owner_pid,channel=args.role,generation=args.generation,
-            reader=read_json,clock=now,honor_collection_stop=False)
+            reader=read_json,clock=now,honor_collection_stop=(args.role in ('ohlcv',ADMISSION_HISTORY)))
         if args.role=='nasdaq':
             from .daily_nasdaq_source import run as source_run
             return source_run(plan,owner_pid=args.owner_pid,stop=stop)
-        client=BackoffClient(prepared_client(plan,password),stop_requested=stop)
+        if args.role==ADMISSION_HISTORY:
+            from .daily_admission_history import owned_admission_history
+            return owned_admission_history(plan,owner_pid=args.owner_pid,stop=stop,clock=now,
+                client_factory=lambda:BackoffClient(prepared_client(plan,password),
+                    state_path=root/f'{ADMISSION_HISTORY}-api.json',stop_requested=stop))
+        client=BackoffClient(prepared_client(plan,password),
+            state_path=root/f'{args.role}-api.json' if args.role=='ohlcv' else None,
+            stop_requested=stop)
         try:
+            if args.role=='ohlcv':
+                from .overlay_ohlcv_worker import owned_ohlcv_service
+                with channel_lock('daily-ohlcv:'+str(Path(plan['journal']).resolve()).casefold(),stop):
+                    return owned_ohlcv_service(plan,client,owner_pid=args.owner_pid,stop=stop)
             if args.role=='membership':
                 from .daily_membership import service
                 return service(plan,client,owner_pid=args.owner_pid,stop=stop)
@@ -590,13 +826,7 @@ def child_main(args):
                         atomic_json(root/'selection'/'hot-seed-validation.json',{'status':'UNAVAILABLE','error_type':type(error).__name__,'requested':plan['hot_seed_symbols']})
                         print('Hot validation unavailable; ranked Focus result retained.',flush=True)
             elif args.role=='postclose':
-                try:
-                    result=build_next_opening(client,plan)
-                    atomic_json(root/'postclose-status.json',result)
-                except Exception as err:
-                    atomic_json(root/'postclose-status.json',{'status':'INCOMPLETE','error_type':type(err).__name__,
-                        'detail':'Review postclose output; old roster and partial evidence retained'})
-                    raise
+                _run_postclose(client,plan,root=root,owner_pid=args.owner_pid,stop=stop,clock=now)
             else:raise ValueError('Unknown role')
         finally:client.close()
         return 0
@@ -672,18 +902,26 @@ def main(argv=None):
         p=sub.add_parser(name);p.add_argument('--opening-proposal',type=Path,required=True)
         p.add_argument('--market-data-root',type=Path,required=True);p.add_argument('--ecfg',type=Path,required=True)
         p.add_argument('--allow-carried-roster',action='store_true')
+        p.add_argument('--late-selection-at',type=datetime.fromisoformat,
+            help='EXPERIMENTAL explicit partial-session selection timestamp (with UTC offset); preserves missing opening slots')
         p.add_argument('--hot-symbols',nargs='+',help='Explicit opening Hot test seeds; enables independent three-channel desktop monitor')
         p.add_argument('--membership-controls',action='store_true',help='Enable shared manual membership worker')
         p.add_argument('--nasdaq-halts',action='store_true',help='Opt in to paced live Nasdaq LUDP/M admission through shared writer')
+        p.add_argument('--overlay-ohlcv',action='store_true',
+            help='EXPERIMENTAL opt-in: controller-owned, bounded selected-symbol Schwab 5-minute OHLCV child')
+        p.add_argument('--admission-history-max-requests',type=int,
+            help='EXPERIMENTAL opt-in: current-session references for new Uni extras, one request per minute and durable daily cap')
+        p.add_argument('--next-history-max-requests',type=int,
+            help='EXPERIMENTAL opt-in: prepare next published Uni history after close, using existing client; bounded application calls and 45-minute close-relative deadline')
         if name=='start':p.add_argument('--live',action='store_true');p.add_argument('--resume',action='store_true')
-    for name in ('status','watch','stop','exit','restart-uni','restart-focus','restart-hot','restart-membership','restart-nasdaq','resume-collection'):
+    for name in ('status','watch','stop','exit','restart-uni','restart-focus','restart-hot','restart-membership','restart-nasdaq','restart-ohlcv','resume-collection'):
         p=sub.add_parser(name);p.add_argument('--state-root',type=Path,required=True)
     p=sub.add_parser('_child');p.add_argument('--role',required=True);p.add_argument('--plan-file',type=Path,required=True)
     p.add_argument('--generation',type=int,default=0);p.add_argument('--resume',action='store_true');p.add_argument('--owner-pid',type=int)
     args=parser.parse_args(argv)
     if args.action=='_child':return child_main(args)
     if args.action in ('status','watch'):return watch(args.state_root.resolve(),once=args.action=='status')
-    if args.action in ('stop','exit','restart-uni','restart-focus','restart-hot','restart-membership','restart-nasdaq','resume-collection'):
+    if args.action in ('stop','exit','restart-uni','restart-focus','restart-hot','restart-membership','restart-nasdaq','restart-ohlcv','resume-collection'):
         root=args.state_root.resolve()
         if not owner_available(root):raise ValueError('No fresh active controller; no control request written')
         if args.action.startswith('restart-') and (root/'stop.request').exists():
@@ -696,6 +934,15 @@ def main(argv=None):
     if args.membership_controls or args.nasdaq_halts:
         from .daily_membership import configure as configure_membership
         plan=configure_membership(plan,nasdaq=args.nasdaq_halts)
+    if args.overlay_ohlcv:
+        from .overlay_ohlcv_worker import configure_ohlcv
+        plan=configure_ohlcv(plan)
+    if args.next_history_max_requests is not None:
+        plan=configure_next_history(plan,args.next_history_max_requests)
+    if args.admission_history_max_requests is not None:
+        plan=configure_admission_history(plan,args.admission_history_max_requests)
+    if args.late_selection_at is not None:
+        plan=configure_late_start(plan,args.late_selection_at,resume=getattr(args,'resume',False))
     if args.action=='plan' or not args.live:
         print(json.dumps(plan,indent=2));print('PLAN ONLY: no credential prompt, provider, or production writes.');return 0
     validate_start(plan,now=now(),resume=args.resume)

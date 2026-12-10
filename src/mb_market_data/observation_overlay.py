@@ -32,12 +32,19 @@ from mb_market_data.quote_journal_replay import (
     ReplayEvent,
 )
 from mb_market_data.sampling_membership import SamplingHierarchyRevision
-from mb_market_data.overlay_halts import OverlayHaltInterval
+from mb_market_data.quote_observation_store import (
+    StoredAcquisition,
+    StoredQuoteObservation,
+)
+from mb_market_data.overlay_halts import OverlayHaltInterval, merge_live_halt_intervals
 
 
 ET = ZoneInfo("America/New_York")
 UTC = timezone.utc
 OHLCV_CACHE_VERSION = "observation-overlay-ohlcv-v1"
+HISTORICAL_REGULAR_CACHE_VERSION = "observation-overlay-regular-ohlcv-v1"
+HISTORICAL_REGULAR_SOURCE = "Shared history: native Schwab five-minute regular-session OHLCV"
+HISTORICAL_MINUTE_SOURCE = "Schwab historical 1-minute OHLCV aggregated to 5 minutes"
 OHLCV_FREQUENCY_MINUTES = 5
 OHLCV_INTERVAL = timedelta(minutes=OHLCV_FREQUENCY_MINUTES)
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
@@ -180,7 +187,7 @@ class ObservationOverlayOHLCVCache:
 
     def __post_init__(self) -> None:
         normalized_symbol = _symbol(self.symbol)
-        if self.cache_version != OHLCV_CACHE_VERSION:
+        if self.cache_version not in (OHLCV_CACHE_VERSION, HISTORICAL_REGULAR_CACHE_VERSION):
             raise ValueError(
                 f"unsupported OHLCV cache version: {self.cache_version!r}"
             )
@@ -204,7 +211,12 @@ class ObservationOverlayOHLCVCache:
             raise ValueError("OHLCV request bounds must be on session_date")
         if self.frequency_minutes != OHLCV_FREQUENCY_MINUTES:
             raise ValueError("Observation Overlay MVP requires five-minute data")
-        if self.extended_hours is not True:
+        if self.cache_version == HISTORICAL_REGULAR_CACHE_VERSION:
+            if self.extended_hours is not False or source != HISTORICAL_REGULAR_SOURCE:
+                raise ValueError("Regular-session historical cache requires explicit native source provenance")
+            if acquired < request_end:
+                raise ValueError("Regular-session historical evidence must be acquired after close")
+        elif self.extended_hours is not True:
             raise ValueError("Observation Overlay MVP requires extended hours")
 
         candles = tuple(self.candles)
@@ -218,6 +230,8 @@ class ObservationOverlayOHLCVCache:
                 raise ValueError("candle is not on cache session_date")
             if not request_start <= candle.start_et < request_end:
                 raise ValueError("candle lies outside OHLCV request bounds")
+            if self.cache_version == HISTORICAL_REGULAR_CACHE_VERSION and candle.end_et > request_end:
+                raise ValueError("Regular-session historical candle crosses session close")
             if previous_start is not None and candle.start_et <= previous_start:
                 raise ValueError("candles must be unique and strictly ordered")
             previous_start = candle.start_et
@@ -273,6 +287,17 @@ class OverlayQuotePoint:
     detail: str | None
     values: Mapping[str, Any]
     poll_seconds: tuple[int, ...] | None = None
+    response_received_at_utc: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OverlayHistoricalHaltAnchor:
+    """Retrospective candidate, never a recorded quote or report receipt."""
+
+    halt_start_et: datetime
+    candle_start_et: datetime
+    price: float
+    kind: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,6 +312,11 @@ class ObservationOverlayData:
     membership_transitions: tuple[OverlayMembershipTransition, ...]
     quote_points: tuple[OverlayQuotePoint, ...]
     halt_intervals: tuple[OverlayHaltInterval, ...] = ()
+    # Completed-session annotations are separate from causal receipt intervals.
+    historical_halt_intervals: tuple[OverlayHaltInterval, ...] | None = None
+    historical_halt_anchors: tuple[OverlayHistoricalHaltAnchor, ...] = ()
+    historical_close_et: datetime | None = None
+    historical_evidence_note: str | None = None
 
     @property
     def current_band(self) -> MembershipBand:
@@ -315,36 +345,157 @@ class ObservationOverlayProjector:
     def __init__(
         self,
         *,
-        cache: ObservationOverlayOHLCVCache,
+        cache: ObservationOverlayOHLCVCache | None,
         symbol: str,
         session_date: date,
         halt_intervals: tuple[OverlayHaltInterval, ...] = (),
         poll_seconds_by_run: Mapping[str, tuple[int, ...]] | None = None,
+        historical_halt_intervals: tuple[OverlayHaltInterval, ...] | None = None,
+        historical_halt_anchors: tuple[OverlayHistoricalHaltAnchor, ...] = (),
+        historical_close_et: datetime | None = None,
+        historical_evidence_note: str | None = None,
     ) -> None:
         normalized_symbol = _symbol(symbol)
-        if cache.symbol != normalized_symbol:
-            raise ValueError("OHLCV cache symbol differs from overlay symbol")
-        if cache.session_date != session_date:
-            raise ValueError("OHLCV cache session differs from overlay session")
+        if cache is not None:
+            if cache.symbol != normalized_symbol:
+                raise ValueError("OHLCV cache symbol differs from overlay symbol")
+            if cache.session_date != session_date:
+                raise ValueError("OHLCV cache session differs from overlay session")
         self.cache = cache
         self.symbol = normalized_symbol
         self.session_date = session_date
-        self.halt_intervals = tuple(halt_intervals)
+        self.halt_intervals = self._validated_halt_intervals(halt_intervals)
+        self.historical_halt_intervals = (
+            self._validated_halt_intervals(historical_halt_intervals)
+            if historical_halt_intervals is not None else None
+        )
+        if self.historical_halt_intervals is not None and historical_close_et is None:
+            raise ValueError("Retrospective halts require the completed-session boundary")
+        self.historical_close_et = (
+            _aware(historical_close_et, "historical_close_et").astimezone(ET)
+            if historical_close_et is not None else None
+        )
+        if self.historical_close_et is not None and self.historical_close_et.date() != session_date:
+            raise ValueError("Historical close belongs to another session")
+        self.historical_halt_anchors = tuple(historical_halt_anchors)
+        self.historical_evidence_note = historical_evidence_note
         self.poll_seconds_by_run = MappingProxyType(dict(poll_seconds_by_run or {}))
-        if any(
-            interval.start_et.date() != session_date
-            or (
-                interval.end_et is not None
-                and interval.end_et.date() != session_date
-            )
-            for interval in self.halt_intervals
-        ):
-            raise ValueError("halt interval belongs to another session")
         self._transitions: list[OverlayMembershipTransition] = []
         self._quote_points: list[OverlayQuotePoint] = []
         self._current_band = MembershipBand.OUTSIDE_UNI
         self._last_available: datetime | None = None
         self._last_revision = -1
+
+    def _validated_halt_intervals(
+        self, intervals: tuple[OverlayHaltInterval, ...]
+    ) -> tuple[OverlayHaltInterval, ...]:
+        validated = tuple(intervals)
+        for interval in validated:
+            if not isinstance(interval, OverlayHaltInterval):
+                raise TypeError("Halt evidence must use validated intervals")
+            start = _utc(interval.start_et, "halt start_et")
+            if start.astimezone(ET).date() != self.session_date:
+                raise ValueError("halt interval belongs to another session")
+            if interval.end_et is not None:
+                end = _utc(interval.end_et, "halt end_et")
+                if end < start or end.astimezone(ET).date() != self.session_date:
+                    raise ValueError("halt end is inconsistent with its session/start")
+            first = interval.first_observed_at_utc
+            if first is not None:
+                first = _utc(first, "halt first_observed_at_utc")
+                if first < start or first.astimezone(ET).date() != self.session_date:
+                    raise ValueError("halt observation is inconsistent with its session/start")
+            previous_receipt: datetime | None = None
+            for update in interval.resumption_updates:
+                end = _utc(update.end_et, "halt resumption end_et")
+                observed = _utc(update.observed_at_utc, "halt resumption observed_at_utc")
+                if (
+                    first is None or observed < first or end < start
+                    or end.astimezone(ET).date() != self.session_date
+                    or observed.astimezone(ET).date() != self.session_date
+                ):
+                    raise ValueError("halt resumption is inconsistent with its observation/session")
+                if previous_receipt is not None and observed <= previous_receipt:
+                    raise ValueError("halt resumption observations must be strictly ordered")
+                previous_receipt = observed
+            if interval.end_observed_at_utc is not None:
+                observed = _utc(interval.end_observed_at_utc, "halt end_observed_at_utc")
+                if (
+                    interval.end_et is None or first is None or observed < first
+                    or observed.astimezone(ET).date() != self.session_date
+                ):
+                    raise ValueError("halt end observation is inconsistent with its session")
+            elif first is not None and interval.end_et is not None:
+                raise ValueError("daily halt resumption requires its own observation time")
+            if interval.resumption_updates:
+                latest = interval.resumption_updates[-1]
+                if (interval.end_et, interval.end_observed_at_utc) != (
+                    latest.end_et, latest.observed_at_utc,
+                ):
+                    raise ValueError("halt endpoint differs from its latest received update")
+        return validated
+
+    def update_live_halt_intervals(
+        self,
+        intervals: tuple[OverlayHaltInterval, ...],
+        *,
+        symbol: str,
+        session_date: date,
+    ) -> bool:
+        """Install saved Nasdaq updates without changing quote evidence.
+
+        Episode identity and first receipt survive later resumption updates.
+        Missing or truncated source files cannot silently erase known halts.
+        """
+        if _symbol(symbol) != self.symbol or session_date != self.session_date:
+            raise ValueError("Live halt symbol/session identity mismatch")
+        candidate = self._validated_halt_intervals(intervals)
+        by_start = {item.start_et: item for item in candidate}
+        if len(by_start) != len(candidate) or any(
+            item.first_observed_at_utc is None for item in candidate
+        ):
+            raise ValueError("Live halt evidence requires distinct observed episodes")
+        candidate = merge_live_halt_intervals(self.halt_intervals, candidate)
+        if candidate == self.halt_intervals:
+            return False
+        self.halt_intervals = candidate
+        return True
+
+    def update_live_cache(self, cache: ObservationOverlayOHLCVCache) -> bool:
+        """Install a newer independent live OHLCV snapshot without journal edits.
+
+        Only the Real Time controller calls this operation. Historical replay
+        keeps its immutable original cache. Already completed Schwab candles
+        cannot silently change, shrink or be backfilled by a later poll.
+        """
+        if not isinstance(cache, ObservationOverlayOHLCVCache):
+            raise TypeError("Live OHLCV update must use a validated cache")
+        if cache.cache_version != OHLCV_CACHE_VERSION:
+            raise ValueError("Historical regular-session cache cannot be installed as live evidence")
+        if cache.symbol != self.symbol or cache.session_date != self.session_date:
+            raise ValueError("Live OHLCV cache symbol/session identity mismatch")
+        if cache.acquired_at_utc.astimezone(ET).date() != self.session_date:
+            raise ValueError("Live OHLCV acquisition belongs to another ET date")
+        if any(
+            candle.end_et > cache.request_end_et
+            or candle.available_at_utc > cache.acquired_at_utc
+            for candle in cache.candles
+        ):
+            raise ValueError("Live OHLCV contains an incomplete or future candle")
+        previous = self.cache
+        if previous is not None:
+            if cache.acquired_at_utc < previous.acquired_at_utc:
+                raise ValueError("Live OHLCV snapshot acquisition time regressed")
+            if cache.acquired_at_utc == previous.acquired_at_utc:
+                if cache == previous:
+                    return False
+                raise ValueError("Conflicting live OHLCV snapshots share an acquisition time")
+            if len(cache.candles) < len(previous.candles) or (
+                cache.candles[:len(previous.candles)] != previous.candles
+            ):
+                raise ValueError("Live OHLCV update changed or removed completed candles")
+        self.cache = cache
+        return True
 
     def apply(self, event: ReplayEvent) -> None:
         """Validate and incorporate one causally ordered journal event."""
@@ -398,18 +549,45 @@ class ObservationOverlayProjector:
             )
         if not matches:
             return
-        observation = matches[0]
+        self.apply_selected_observation(event.acquisition, matches[0])
+
+    def apply_selected_observation(
+        self,
+        acquisition: StoredAcquisition,
+        observation: StoredQuoteObservation,
+    ) -> None:
+        """Apply *one* indexed symbol row without pretending it is a full batch.
+
+        This is a supplemental historical Overlay projection, not a journal
+        audit or substitute for the full-cardinality QuoteAcquisitionEvent.
+        Normal full replay continues to validate entire acquisitions.
+        """
+        available = _utc(acquisition.completed_at_utc, "acquisition.completed_at_utc")
+        if acquisition.session_date != self.session_date:
+            raise ObservationOverlayError("selected acquisition belongs to another session")
+        if (
+            observation.symbol != self.symbol
+            or observation.acquisition_id != acquisition.acquisition_id
+            or observation.channel != acquisition.channel
+            or observation.channel_revision != acquisition.channel_revision
+            or observation.scheduled_at_utc != acquisition.scheduled_at_utc
+        ):
+            raise ObservationOverlayError("selected observation/acquisition identity mismatch")
+        if self._last_available is not None and available < self._last_available:
+            raise ObservationOverlayError("indexed observations are out of causal order")
+        self._last_available = available
         self._quote_points.append(
             OverlayQuotePoint(
                 available_at_utc=available,
                 scheduled_at_utc=observation.scheduled_at_utc,
-                acquisition_id=event.acquisition.acquisition_id,
-                channel=event.acquisition.channel,
-                channel_revision=event.acquisition.channel_revision,
+                acquisition_id=acquisition.acquisition_id,
+                channel=acquisition.channel,
+                channel_revision=acquisition.channel_revision,
                 status=observation.status,
                 detail=observation.detail,
                 values=MappingProxyType(dict(observation.values)),
-                poll_seconds=self.poll_seconds_by_run.get(event.acquisition.run_id),
+                poll_seconds=self.poll_seconds_by_run.get(acquisition.run_id),
+                response_received_at_utc=observation.response_received_at_utc,
             )
         )
 
@@ -419,12 +597,17 @@ class ObservationOverlayProjector:
         cutoff = _utc(replay_time_utc, "replay_time_utc")
         if cutoff.astimezone(ET).date() != self.session_date:
             raise ValueError("replay_time_utc must fall on session_date in ET")
+        completed = self.historical_close_et is not None and cutoff >= self.historical_close_et
         return ObservationOverlayData(
             session_date=self.session_date,
             symbol=self.symbol,
             replay_time_utc=cutoff,
+            historical_halt_intervals=self.historical_halt_intervals if completed else None,
+            historical_halt_anchors=self.historical_halt_anchors if completed else (),
+            historical_close_et=self.historical_close_et if completed else None,
+            historical_evidence_note=self.historical_evidence_note,
             cache=self.cache,
-            candles=self.cache.visible_candles(cutoff),
+            candles=self.cache.visible_candles(cutoff) if self.cache else (),
             membership_transitions=tuple(
                 item
                 for item in self._transitions
@@ -436,8 +619,8 @@ class ObservationOverlayProjector:
                 if item.available_at_utc <= cutoff
             ),
             halt_intervals=tuple(
-                interval for interval in self.halt_intervals
-                if interval.start_et <= cutoff.astimezone(ET)
+                visible for interval in self.halt_intervals
+                if (visible := interval.visible_at(cutoff)) is not None
             ),
         )
 
