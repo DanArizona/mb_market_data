@@ -6,7 +6,8 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from types import ModuleType
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "probes"))
 import probe_massive_rest_pilot as pilot
@@ -105,8 +106,71 @@ class TestMassiveRestPilot(unittest.TestCase):
     def test_default_cli_is_plan_only_without_key_prompt_or_transport(self):
         with patch.object(pilot,"load_history_calendar") as calendar, patch.object(pilot,"now",return_value=RECEIPT), \
                 patch.object(pilot.getpass,"getpass") as prompt, patch.object(pilot,"run_pilot") as run, \
-                patch("builtins.print"):
+                patch.object(pilot,"read_massive_key") as reader, patch("builtins.print"):
             calendar.return_value.target=SESSION
-            self.assertEqual(pilot.main(["--session-date",str(DAY)]),0)
+            self.assertEqual(pilot.main(["--session-date",str(DAY),"--ecfg","not-read.ecfg"]),0)
             prompt.assert_not_called()
+            reader.assert_not_called()
             run.assert_not_called()
+
+    def test_read_only_shared_vault_uses_generic_reader_and_exact_entry(self):
+        # Inject the generic reader; no real vault or installed dependency.
+        package = ModuleType("mb_tools")
+        package.__path__ = []
+        module = ModuleType("mb_tools.secure_config")
+        module.read_ecfg_value = Mock(return_value=KEY)
+        with patch.dict(sys.modules, {"mb_tools":package,"mb_tools.secure_config":module}):
+            self.assertEqual(pilot.read_massive_key(Path("shared.ecfg"),"synthetic-password"),KEY)
+            module.read_ecfg_value.assert_called_once_with(Path("shared.ecfg"),"MASSIVE_API_KEY","synthetic-password")
+            for invalid in (None, "", "key with spaces", True, "abc\\nxyz"):
+                module.read_ecfg_value.return_value=invalid
+                with self.assertRaises(ValueError):
+                    pilot.read_massive_key(Path("shared.ecfg"),"synthetic-password")
+
+    def test_fetch_unlocks_shared_vault_once_and_never_prints_credentials(self):
+        with TemporaryDirectory() as tmp:
+            vault=Path(tmp)/"shared.ecfg"
+            vault.write_bytes(b"synthetic opaque file")
+            with patch.object(pilot,"load_history_calendar") as calendar, patch.object(pilot,"now",return_value=RECEIPT), \
+                    patch.object(pilot.getpass,"getpass",return_value="synthetic-password") as prompt, \
+                    patch.object(pilot,"read_massive_key",return_value=KEY) as reader, \
+                    patch.object(pilot,"run_pilot",return_value={"result":"PASS","application_requests":1}) as run, \
+                    patch("builtins.print") as printed:
+                calendar.return_value.target=SESSION
+                self.assertEqual(pilot.main(["--session-date",str(DAY),"--ecfg",str(vault),"--fetch"]),0)
+                prompt.assert_called_once_with("Encrypted configuration password (hidden): ")
+                reader.assert_called_once_with(vault,"synthetic-password")
+                run.assert_called_once_with(pilot.ROOT/"output"/"massive-rest-pilot","MSFT",SESSION,KEY)
+                self.assertNotIn(KEY,str(printed.call_args_list))
+                self.assertNotIn("synthetic-password",str(printed.call_args_list))
+            self.assertEqual(vault.read_bytes(),b"synthetic opaque file")
+
+    def test_missing_vault_refuses_fetch_before_prompt_or_request(self):
+        with TemporaryDirectory() as tmp:
+            with patch.object(pilot,"load_history_calendar") as calendar, patch.object(pilot,"now",return_value=RECEIPT), \
+                    patch.object(pilot.getpass,"getpass") as prompt, patch.object(pilot,"read_massive_key") as reader, \
+                    patch.object(pilot,"run_pilot") as run, patch("builtins.print") as printed:
+                calendar.return_value.target=SESSION
+                for extra in ([],["--ecfg",str(Path(tmp)/"missing.ecfg")]):
+                    self.assertEqual(pilot.main(["--session-date",str(DAY),"--fetch",*extra]),1)
+                    result=json.loads(printed.call_args.args[0])
+                    self.assertEqual((result["stage"],result["application_requests"]),("credentials",0))
+                prompt.assert_not_called()
+                reader.assert_not_called()
+                run.assert_not_called()
+
+    def test_unlock_failure_is_sanitized_and_makes_no_request(self):
+        with TemporaryDirectory() as tmp:
+            vault=Path(tmp)/"shared.ecfg"
+            vault.write_bytes(b"synthetic opaque file")
+            with patch.object(pilot,"load_history_calendar") as calendar, patch.object(pilot,"now",return_value=RECEIPT), \
+                    patch.object(pilot.getpass,"getpass",return_value="synthetic-password"), \
+                    patch.object(pilot,"read_massive_key",side_effect=ValueError(KEY+" synthetic-password")), \
+                    patch.object(pilot,"run_pilot") as run, patch("builtins.print") as printed:
+                calendar.return_value.target=SESSION
+                self.assertEqual(pilot.main(["--session-date",str(DAY),"--ecfg",str(vault),"--fetch"]),1)
+                result=json.loads(printed.call_args.args[0])
+                self.assertEqual((result["result"],result["stage"],result["application_requests"]),("BLOCKED","credentials",0))
+                self.assertNotIn(KEY,str(printed.call_args_list))
+                self.assertNotIn("synthetic-password",str(printed.call_args_list))
+                run.assert_not_called()

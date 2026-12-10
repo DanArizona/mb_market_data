@@ -1,7 +1,8 @@
 """Explicit single-request Massive historical REST pilot. Never a daily worker.
 
-Default invocation is plan-only. The operator must choose --fetch and enter
-an API key in a non-echoing local prompt. No automatic retries or redirects.
+Default invocation is plan-only. The operator must choose --fetch, supply
+the shared encrypted configuration file, and unlock it locally.
+No automatic retries or redirects.
 Only completed historical trading dates, never today's live session.
 """
 from __future__ import annotations
@@ -110,12 +111,28 @@ def _summary_result(result):
             "reason": result.reason}
 
 
-def run_pilot(root, symbol, session, api_key, *, clock=now, transport=fetch_once):
-    started = _utc(clock())
-    plan = request_plan(symbol, session, at=started)
+def _validate_api_key(api_key):
     if (not isinstance(api_key, str) or not api_key or not api_key.isascii()
             or not api_key.isprintable() or any(c.isspace() for c in api_key)):
         raise ValueError("Nonblank ASCII API key without whitespace required")
+    return api_key
+
+
+def read_massive_key(ecfg, password):
+    """Read only the Massive entry from the existing encrypted vault.
+
+    The generic reader decrypts the dictionary locally, but returns only
+    the requested entry. No Schwab client, token database, or vault write.
+    Lazy import keeps plan-only and synthetic tests independent of mb_tools.
+    """
+    from mb_tools.secure_config import read_ecfg_value
+    return _validate_api_key(read_ecfg_value(ecfg, "MASSIVE_API_KEY", password))
+
+
+def run_pilot(root, symbol, session, api_key, *, clock=now, transport=fetch_once):
+    started = _utc(clock())
+    plan = request_plan(symbol, session, at=started)
+    _validate_api_key(api_key)
 
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
@@ -217,17 +234,27 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--symbol", default="MSFT")
     parser.add_argument("--session-date", required=True, type=date.fromisoformat)
-    parser.add_argument("--fetch", action="store_true", help="One real HTTPS request after local key prompt")
+    parser.add_argument("--ecfg", type=Path, help="Existing shared encrypted credentials file")
+    parser.add_argument("--fetch", action="store_true", help="One real HTTPS request after local vault unlock")
     args = parser.parse_args(argv)
+    stage = "plan"
     try:
         session = load_history_calendar(args.session_date).target
         plan = request_plan(args.symbol, session, at=now())
         if not args.fetch:
             print(_json({"result": "PLAN_ONLY", "application_requests": 0, **plan}).decode())
             return 0
+        stage = "credentials"
+        if args.ecfg is None or args.ecfg.suffix.lower() != ".ecfg" or not args.ecfg.is_file():
+            raise ValueError("Existing encrypted configuration file required with --fetch")
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
-            key = getpass.getpass("Massive API key (hidden): ")
+            password = getpass.getpass("Encrypted configuration password (hidden): ")
+        try:
+            key = read_massive_key(args.ecfg, password)
+        finally:
+            password = None
+        stage = "acquisition"
         try:
             report = run_pilot(ROOT / "output" / "massive-rest-pilot", args.symbol, session, key)
         finally:
@@ -236,7 +263,10 @@ def main(argv=None):
         return 0 if report["result"] == "PASS" else 1
     except (Exception, KeyboardInterrupt) as error:
         # Never display a stack trace or any possibly credential-bearing text.
-        print(_json({"result": "BLOCKED", "error_type": type(error).__name__}).decode())
+        failure = {"result": "BLOCKED", "stage": stage, "error_type": type(error).__name__}
+        if stage != "acquisition":
+            failure["application_requests"] = 0
+        print(_json(failure).decode())
         return 1
 
 
