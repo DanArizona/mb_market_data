@@ -255,7 +255,15 @@ class TestOverlayStoredIndicators(unittest.TestCase):
         self.assertIn("No stored series",figure["layout"]["annotations"][0]["text"])
         default = create_quote_dashboard(dashboard.make_controller(),
                                          indicator_session_bounds=dashboard.BOUNDS)
-        self.assertNotIn("stored-indicator-plot.figure",default.callback_map)
+        self.assertIn("stored-indicator-plot.figure",default.callback_map)
+        response = default.server.test_client().get("/_dash-layout")
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code,200)
+        tree = response.get_json()
+        figure = dashboard.find_component(tree,"stored-indicator-plot")["figure"]
+        self.assertEqual(figure["data"],[])
+        self.assertEqual(figure["layout"]["annotations"][0]["text"],"No indicator series attached.")
+        self.assertIsNone(dashboard.find_component(tree,"stored-indicator-summary"))
 
     def test_indicator_workspace_places_plot_beside_summary(self):
         catalog = self.catalog(self.candle())
