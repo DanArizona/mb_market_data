@@ -8,7 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 from .sampling_membership import SamplingHierarchyRevision
 from .quote_observation_store import QuoteObservationStore
-from .daily_flow import read_revision, revision_payload
+from .daily_flow import read_revision, revision_payload, selection_effective_at, LATE_HOT_SOURCE
 from .acquisition_health import atomic_json
 from .schwab_quotes import fetch_quotes_batched, normalize_symbols
 
@@ -45,7 +45,7 @@ def validate_seeds(client, plan, output, *, clock):
                 'requested_at':item.request_started_at_utc.isoformat(),
                 'received_at':item.response_received_at_utc.isoformat() if item.response_received_at_utc else None})
         report={'status':'READY' if len(rows)==len(symbols) and all(r['valid'] for r in rows) else 'UNAVAILABLE',
-                'source':'operator-test-selection-v1','requested':symbols,'rows':rows,
+                'source':plan.get('hot_seed_source','operator-test-selection-v1'),'requested':symbols,'rows':rows,
                 'quote_requests':batch.request_count,'completed_at':clock().isoformat()}
     atomic_json(Path(output)/'hot-seed-validation.json',report)
     return report
@@ -63,17 +63,22 @@ def publish_seeds(plan, *, now):
         if saved['content_sha256']!=original.content_sha256:raise ValueError('Seed evidence differs')
         store.record_membership_revision(original)
         return saved
-    if now>=datetime.fromisoformat(plan['opens_at']):
-        raise ValueError('Opening seed publication cannot be backdated after the open')
+    effective=selection_effective_at(plan)
+    if now>=effective:
+        raise ValueError('Hot seed publication cannot be backdated after selection effective time')
     import json
     proof=json.loads((root/'hot-seed-validation.json').read_text(encoding='utf-8'))
     if proof.get('status')!='READY' or proof.get('requested')!=plan['hot_seed_symbols']:
         raise ValueError('Opening Hot symbols lack complete quote-identity evidence')
     r1=read_revision(root/'r1.json');seeds=set(plan['hot_seed_symbols'])
+    source=LATE_HOT_SOURCE if plan.get('late_start') else 'operator-test-selection-v1'
+    if r1.effective_at!=effective or (plan.get('late_start') and proof.get('source')!=source):
+        raise ValueError('Hot seed evidence differs from the late selection schedule')
     r2=SamplingHierarchyRevision(session_date=r1.session_date,revision=2,effective_at=r1.effective_at,
         uni_symbols=tuple(sorted(set(r1.uni_symbols)|seeds)),
         focus_symbols=tuple(sorted(set(r1.focus_symbols)|seeds)),hot_symbols=tuple(sorted(seeds)),
-        source='operator-test-selection-v1',reason='Opening Hot test roster; ranked Focus forty unchanged',
+        source=source,reason=('Late-start Hot test roster; ranked Focus forty unchanged'
+                              if plan.get('late_start') else 'Opening Hot test roster; ranked Focus forty unchanged'),
         metadata={'ranked_focus_symbols':list(r1.metadata['ranked_focus_symbols']),
                   'hot_seed_symbols':list(plan['hot_seed_symbols']),
                   'base_r1_content_sha256':r1.content_sha256,'hot_seed_validation':str(root/'hot-seed-validation.json')})

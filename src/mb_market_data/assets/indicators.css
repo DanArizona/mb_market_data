@@ -1,0 +1,363 @@
+.indicator-panel {
+  margin-top: 0.85rem;
+  padding: 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.indicator-panel h2 {
+  font-size: 1.15rem;
+}
+
+.indicator-heading,
+.indicator-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.indicator-heading p,
+.indicator-empty,
+.indicator-description,
+.indicator-evaluation,
+.indicator-through,
+.indicator-explanation {
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.6;
+}
+
+.indicator-heading p,
+.indicator-evaluation,
+.indicator-empty {
+  margin-top: 0.35rem;
+}
+
+.indicator-mode {
+  color: var(--sea);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  text-align: right;
+}
+
+.indicator-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.indicator-card {
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: var(--surface-raised);
+}
+
+.indicator-card h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.indicator-status {
+  flex-shrink: 0;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+  color: var(--amber);
+  font-size: 0.7rem;
+  font-weight: 650;
+}
+
+.indicator-status-ready {
+  color: var(--sea);
+}
+
+.indicator-value {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin: 1.1rem 0 0.5rem;
+}
+
+.indicator-value strong {
+  font-size: clamp(1.6rem, 3vw, 2.4rem);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+
+.indicator-value span {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.indicator-reason {
+  min-height: 2.7em;
+  margin-top: 0.45rem;
+  color: var(--ink);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.indicator-formula {
+  margin-top: 0.8rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.indicator-inputs,
+.indicator-source-details dl {
+  margin: 0;
+  display: grid;
+  gap: 0.55rem;
+}
+
+.indicator-inputs > div,
+.indicator-source-details dl > div {
+  display: grid;
+  grid-template-columns: minmax(9rem, 0.2fr) minmax(0, 1fr);
+  gap: 1rem;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.indicator-panel dt {
+  color: var(--muted);
+}
+
+.indicator-panel dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.indicator-explanation {
+  margin-top: 0.9rem;
+}
+
+.indicator-source-details {
+  margin-top: 1rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.indicator-source-details summary {
+  cursor: pointer;
+  color: var(--ink);
+}
+
+.indicator-source-details p {
+  margin: 0.65rem 0;
+  line-height: 1.6;
+}
+
+@media (max-width: 1350px) {
+  .indicator-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .indicator-card:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 1000px) {
+  .indicator-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .indicator-heading {
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .indicator-mode {
+    text-align: left;
+  }
+}
+
+@media (max-width: 600px) {
+  .indicator-inputs > div,
+  .indicator-source-details dl > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.15rem;
+  }
+}
+
+/* Keep the experimental quote basis visually separate from candle outputs. */
+.indicator-quote-cards {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.indicator-quote-cards .indicator-card:last-child {
+  grid-column: auto;
+}
+@media (max-width: 1000px) {
+  .indicator-quote-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Compact default: one evaluated generation, with existing detail panels retained. */
+.indicator-compact-summary {
+  margin-top: 0.65rem;
+}
+.indicator-summary-heading,
+.indicator-copy-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.indicator-summary-heading h3 {
+  margin: 0.3rem 0;
+  font-size: 0.95rem;
+}
+.indicator-copy-action {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.indicator-copy-control {
+  color: var(--ink);
+  font-size: 1rem;
+  cursor: pointer;
+}
+.indicator-summary-scroll {
+  overflow-x: auto;
+}
+.indicator-summary-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+.indicator-summary-table th,
+.indicator-summary-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 0.35rem 0.55rem;
+  text-align: left;
+}
+.indicator-summary-table th {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.indicator-summary-table th:nth-child(3),
+.indicator-summary-table .indicator-summary-number {
+  text-align: right;
+  white-space: nowrap;
+  font-weight: 650;
+}
+.indicator-summary-table td:first-child,
+.indicator-summary-boundary {
+  white-space: nowrap;
+  color: var(--muted);
+}
+.indicator-summary-status {
+  color: var(--amber);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+.indicator-summary-status-ready {
+  color: var(--sea);
+}
+.indicator-summary-note {
+  margin: 0.4rem 0;
+  color: var(--muted);
+  font-size: 0.73rem;
+}
+.indicator-summary-auxiliary,
+.indicator-full-details {
+  margin-top: 0.65rem;
+  border-top: 1px solid var(--line);
+  padding-top: 0.55rem;
+}
+.indicator-summary-auxiliary > summary,
+.indicator-full-details > summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  color: var(--ink);
+}
+.indicator-full-details-body {
+  margin-top: 0.65rem;
+}
+
+/* Allow the snapshot and selected plot to share the horizontal workspace
+   when there is room. Wrap at the actual available width, not screen size. */
+.indicator-workspace-with-plot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.85rem;
+}
+.indicator-workspace-summary { min-width: 0; }
+.indicator-workspace-with-plot > .indicator-workspace-summary {
+  flex: 1 1 440px;
+}
+.indicator-workspace-with-plot > #stored-indicator-plot-panel {
+  flex: 1.35 1 480px;
+  min-width: 0;
+}
+.indicator-workspace-with-plot .indicator-summary-table th,
+.indicator-workspace-with-plot .indicator-summary-table td {
+  padding: 0.32rem 0.35rem;
+}
+.indicator-workspace-with-plot .indicator-summary-table th:nth-child(2),
+.indicator-workspace-with-plot .indicator-summary-table td:nth-child(2) {
+  overflow-wrap: anywhere;
+}
+.indicator-workspace-with-plot #stored-indicator-summary {
+  overflow-x: auto;
+  overflow-wrap: anywhere;
+}
+
+/* Keep the existing compact table's geometry; its rows double as plot
+   selectors. The nested native button makes keyboard selection accessible. */
+.indicator-selectable-row { cursor: pointer; }
+.indicator-selectable-row:hover > td { background: var(--surface-raised); }
+.indicator-selectable-row.indicator-row-selected > td { background: var(--sea-soft); }
+.indicator-selectable-row.indicator-row-selected > td:first-child {
+  box-shadow: inset 2px 0 var(--sea);
+}
+.indicator-summary-table .indicator-row-select {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.indicator-summary-table .indicator-row-select:hover { filter: none; }
+.indicator-summary-table .indicator-row-select:focus-visible {
+  outline: 2px solid var(--sea);
+  outline-offset: 2px;
+}
+.stored-indicator-definition-panel {
+  border-top: 1px solid var(--line);
+  padding-top: 0.85rem;
+  margin-top: 0.35rem;
+}
+.stored-indicator-definition-panel h3 {
+  font-size: 0.95rem;
+  margin: 0.65rem 0 0.3rem;
+}
+.stored-indicator-equation {
+  margin: 0.5rem 0;
+  font: 600 1rem ui-monospace, Consolas, monospace;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.stored-indicator-definition-panel .indicator-inputs { margin-top: 0.65rem; }
+.stored-indicator-settings { margin-top: 0.85rem; font-size: 0.82rem; }
+.stored-indicator-settings label { cursor: pointer; }

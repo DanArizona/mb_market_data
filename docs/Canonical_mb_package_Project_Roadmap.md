@@ -6,6 +6,62 @@
 
 **Role of this document:** Durable roadmap, status register, and decision register
 
+**Focused decision update (2026-11-28):** Research-data scope is clarified by
+D-031 below. Provider history is the primary path for broader research and
+optimization; bounded studies on our recorded observations remain possible
+when their sampling and coverage limitations are explicit. The related
+[Indicator Framework architecture](contracts/Indicator_Framework_Architecture_2026-11-28.md)
+is a development proposal. This update does not refresh unrelated dated
+implementation milestones in this roadmap.
+
+**Focused decision update (2026-11-29):** D-032 selects the first two volume
+indicators and the next historical-baseline example. The
+[first volume-indicator contract](contracts/Volume_Indicators_2026-11-29.md)
+records the completed-bar implementation and its evidence limits.
+
+**Shared-history update (2026-11-29):** D-033 accepts one local history/statistics
+store under the configured market-data root, reusable preparation for opening
+Uni and individual symbols, and dated same-time volume references. The
+[history-store contract](contracts/Historical_Volume_Reference_2026-11-29.md)
+records the implementation, 30-session coverage rules and remaining provider
+data check. Automatic scheduling of preparation remains a later integration.
+
+**Focused milestone update (2026-12-02):** All eight original indicator objectives now have experimental selected-symbol implementations, 400/400 offline tests PASS, and genuine desktop demonstration evidence. #2 uses midnight-to-regular-open reported Schwab five-minute candle volume divided by shares outstanding (percent); the AEHL November 30 historical display demonstrated 72.9994% with 30 returned of 114 supported intervals. See [overnight share turnover](contracts/Overnight_Share_Turnover_2026-12-02.md), [rolling quote-volume #1](contracts/Rolling_Quote_Volume_Indicator_1_2026-12-01.md), and [price ranges #6–8](contracts/Price_Range_Indicators_2026-12-02.md). The accepted November 29 sparse-bar policy and December 2 overnight extension govern the later implementations (not the original strict missing-bar behavior in D-033). This is a selected-symbol milestone, not live qualification of every indicator or production release. Remaining work includes genuine live qualification, automatic history/overnight preparation, quote-counter stale/correction handling, continuous incremental all-symbol calculation and persistent indicator time series. Detailed Find and Alerts GUI work remains deferred. The next proposed major development objective is the continuous indicator engine; retain raw observations and avoid new provider calls in the calculation path. This focused update does not refresh unrelated dated milestones or authorize production changes.
+
+**Focused live-demonstration update (2026-12-03, through 10:35 ET):** The established daily controller remained running while the separate 400-test indicator viewer attached to its committed journal and owned OHLCV worker. MSFT displayed all eight original indicators Ready after today's history preparation, without restarting either process. Live rolling updates, advancing completed-candle boundaries, fixed overnight volume, and NVDA symbol switching with correct transient Partial candle coverage were demonstrated. See [December 3 live indicator evidence](runbooks/Live_Indicator_Demonstration_2026-12-03.md). Live new-extrema change and genuine late-admission indicator initialization remain specific pending checks; no provider-basis equivalence or continuous all-symbol engine is inferred. The operator identified manual daily history initiation as an operational gap. Automatic daily rollover and on-admission history preparation with bounded requests are proposed next priorities, ahead of the continuous indicator engine. No scheduler, production deployment, polling changes or additional acquisition is authorized by this evidence note.
+
+**Focused integration update (2026-12-03):** The 403-test compact Indicators layout and coherent text snapshot have passed the genuine operator desktop/clipboard check. Automatic next-session historical preparation is the next priority, initially an explicit bounded post-close opt-in using the existing authenticated client after successful next r0 publication. Keep roster and history outcomes independent; preserve the original roster deadline and raw evidence. The [history contract](contracts/Historical_Volume_Reference_2026-11-29.md) records the candidate and limits. Intraday on-admission preparation and the continuous all-symbol engine remain subsequent work. No production deployment is implied.
+
+**Focused admission-history update (2026-12-03):** Following offline PASS of the separate next-session rollover (417 workspace + 46 daily-controller/flow tests), the candidate adds an independent optional intraday worker for committed effective Uni additions outside opening r0. Reuse the shared history catalog, conservative daily budget and one-reservation-per-minute pacing; never block membership publication or quote collection. See the [history contract](contracts/Historical_Volume_Reference_2026-11-29.md). Offline and independent live qualification pending. Existing sessions and main unchanged.
+
+**Verification update (2026-12-03):** Both optional automatic historical-reference preparation paths have passed offline qualification at `b02ae1b`: 430 workspace tests and 48 daily-runtime/flow tests. Independent live pilot results remain pending. Proceed to incremental all-symbol indicator calculation while retaining the existing selected-symbol reference path and leaving the running collection untouched.
+
+**December 4 engine update:** Initial incremental quote state passed 442/442 workspace tests at `179fe34`. Candidate adds compact dated normalization for #1 and a read-only finished-session comparison/timing probe (448 expected tests). See [Incremental quote engine](contracts/Incremental_Quote_Engine_2026-12-04.md). Actual journal comparison, live baseline update integration, persistence and all-symbol live operation remain pending. Daily collection and automatic history qualification are independent.
+
+**December 4 actual-journal engine qualification:** 448/448 workspace tests PASS at `c05553f`; read-only saved December 3 replay PASS, 596 symbols, 871,261 quote observations, zero mismatches across 65 sampled symbol checkpoints (39 numeric normalized comparisons), 28.609 seconds of quote-engine work, peak 13,180 retained counter samples. See [incremental quote engine evidence](contracts/Incremental_Quote_Engine_2026-12-04.md). This establishes offline sampled parity and throughput, not live concurrency, actual RAM, full-Uni historical coverage or persistence. Next develop separate versioned derived-series retention; preserve raw journals and independently qualify automatic history pilots.
+
+**December 4 persistence candidate:** Operator approved a separate indicator time-series database. The offline candidate builds isolated, versioned SQLite generations from finished journals, retaining all five quote-based results per affected-symbol evaluation, quality and causal provenance. Full readback verification precedes completion; incomplete builds are rebuilt separately and completed files are never overwritten. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md). 459 expected workspace tests; actual disk cost, persistence throughput, repeat-generation parity and live integration remain pending. Existing polling and history acquisition unchanged.
+
+**December 4 actual persistence qualification:** 459/459 tests PASS at `10c5c26`; December 3 full-session generation PASS, 4,359,520/4,359,520 points, 2,980 series, 190,504,960 bytes, all-row digest verification and unchanged source. Persistence 108.381 seconds; full build/verification 197.250 seconds. Readback MSFT and RETO demonstrates numeric values and preserved missing-reference quality. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md). Independent full-generation checksum comparison remains next; live persistence, restart/reader concurrency and plotting remain pending.
+
+**December 4 persistence reproducibility:** A second independent full December 3 generation matched all four logical checksums and all counts, including 4,359,520 points and 190,504,960 bytes, PASS with `logical_generation_matches_comparison: true`. The planned offline fixed-reference persistence qualification is complete. Next develop and qualify isolated continuous calculation and transactional live persistence, with causal reference updates, restart/catch-up and concurrent reading. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md). No live qualification or controller changes implied.
+
+**December 4 independent live indicator pilot candidate:** Dedicated history controller worktree pinned at `79c80c8`; plan-only preflight accepted for both history flags. New independent live consumer uses a delayed read-only committed journal prefix, separate transactional WAL results, observed reference changes and explicit verified replay recovery. 473 expected tests; offline verification and live demonstration pending. Initial catch-up does not backdate historical references; late commit behind prefix stops the experiment. No changes to controller or source journals. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md).
+
+**December 4 live pilot offline verification:** 473/473 tests PASS at `f21a4e8`. Dedicated controller preflight and both automatic history implementations are offline-qualified. Controlled independent live indicator attachment, concurrent readback and interruption/catch-up remain pending; prioritize collection and preserve the fixed controller checkout. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md).
+
+**December 4 live partial-session milestone:** Independent all-symbol indicator process demonstrated live catch-up, continuous persistence, concurrent readback and interruption/recovery PASS (latest 925/925 events, 264,245 records, zero backlog). Controller used explicit late-start experimental checkpoint `d6cf90e`; morning coverage missing by design. Admission history reported five confirmed requests, four ready symbols and one incomplete at 11:33 ET. Remaining closeout evidence and explicit independent stop control pending. See [incremental engine evidence](contracts/Incremental_Quote_Engine_2026-12-04.md). No production release or full-session coverage claim.
+
+**December 4 controller closeout:** Late partial session FINISHED_WITH_FINDINGS; all three collectors exited normally at final slots, missing 193/392/2361. Monday December 7 r0 READY (569 Uni, no additional password prompts). Intraday history reached 10 reservations with 6 ready; post-close history 50 application attempts, 45/569 ready, INCOMPLETE. Both bounded automatic paths demonstrated, detailed reference outcome review pending. Independent live indicator final drain, journal audit and replay still pending. See [incremental engine evidence](contracts/Incremental_Quote_Engine_2026-12-04.md) and [history contract](contracts/Historical_Volume_Reference_2026-11-29.md).
+
+**December 4 final audit/replay and indicator drain:** Journal audit FAIL solely for 2,946 missing configured slots in explicit late partial session (193/392/2361); SQLite integrity OK, zero row mismatches, 499,141 quote observations. Replay successful, 8,684 events. Independent indicator process ENDED_AT_CUTOFF with all 8,684 source events verified and durable, 2,498,905 points, zero backlog and reference read errors. Final timestamp exactly matches replay. This completes collected-partial-session live event-processing qualification, including earlier recovery; no independent full live-series numerical audit or normal-opening full-day qualification implied. Detailed automatic-history outcomes and explicit stop control remain pending. See [incremental engine contract](contracts/Incremental_Quote_Engine_2026-12-04.md).
+
+**December 4 weekend GUI direction:** Operator approved bringing forward the deferred Find/Membership layout during non-trading development on December 5–6. First candidate moves existing shared search into Find (original artwork now recovered and exact Git blob verified), removes per-tier Name and filters, retains controlled membership authority and existing header sorting. 475 expected workspace tests, execution/desktop verification pending. Dedicated sort/metric selectors, indicator plot and Alerts feed remain subsequent increments. See [Overlay work plan](runbooks/Overlay_Unified_Release_Plan_2026-11-24.md). No production authorization.
+
+**December 6 GUI update:** First Find/Membership increment 3b39ae0 passed 475/475 offline tests and operator's historical desktop review; historical drag intentionally disabled. Operator approved retractable Activity panels and expanded Information panel. Retractable candidate preserves controls and expands workspace (477 expected tests; verification pending). Next Information panel should distinguish actual Overlay startup identity from recorded polling run provenance and unavailable historical fields; future controller startup metadata separate. See [Overlay work plan](runbooks/Overlay_Unified_Release_Plan_2026-11-24.md). No production authorization.
+
+**December 6 retractable-panel acceptance and chart correction:** 67b5615 passed 477/477 and operator confirmed all retract/switch/expand/preserve behaviors. Quote-only historical Percent mode was reported ineffective; candidate makes a causal provider-reported quote open available when no regular candle is visible, retains explicit/candle preference, and clearly reports unavailable reference. 480 expected tests; execution and desktop review pending. Replacement Find artwork now imported byte-identically as find_icon_8db0c2.webp; combined 480-test candidate awaits offline and desktop verification. Information panel remains next. See [Overlay work plan](runbooks/Overlay_Unified_Release_Plan_2026-11-24.md). No production changes.
+
 This is the authoritative high-level project record. Weekly chats—named `week YYYY-MM-DD`—perform detailed planning, implementation, testing, and evidence review. Durable conclusions from those chats should be incorporated here periodically. A weekly plan does not change canonical architecture, status, or priorities until its durable conclusion is promoted into this roadmap.
 
 Status terms used here:
@@ -292,8 +348,8 @@ Near-term work should be handled in small, testable weekly increments—normally
 - Maintain a historical OV store and compute 3/5/10/30-day medians and maxima, relative/unusual-volume measures, near-open volume, price versus previous close, and persistence metrics.
 - Add acquisition-time plots, per-symbol extraction, data-quality summaries, and operational health reporting where they aid validation.
 - Establish daily data distillation and retention rules so full journals remain auditable while longer historical storage remains manageable.
-- Support short-period backtesting across multiple locally collected daily journals without adding seek as a backtesting feature.
-- Plan long-term backtesting around provider-sourced historical data—such as Schwab or Massive—rather than waiting years to accumulate local collections. Record source, granularity, and fidelity limitations explicitly.
+- Allow bounded short-period studies on the actual locally recorded observation stream, with collection/selection, sampling cadence, covered symbols/times, and missing-data assumptions explicit. Do not add seek as a backtesting feature or assume observations that a different membership policy might have collected.
+- Use provider-sourced historical data—such as Schwab or potentially Massive—as the primary path for broader backtesting and optimization. A local cache of provider historical API data remains provider history, distinct from our polling journals. Record source, granularity, revisions, and fidelity limitations explicitly; access to a suitable Massive dataset is not yet established.
 - Preserve stable instrument identity separately from ticker symbols; record symbol changes, corporate actions, delistings, and dated universe snapshots.
 
 ### 5.2 Medium-term coordinator and scanner hardening
@@ -307,11 +363,12 @@ Near-term work should be handled in small, testable weekly increments—normally
 
 ### 5.3 Back-testing and trading
 
-- Keep single-day collection replay as an investigative/diagnostic tool with seek; do not treat it as the long-term backtesting interface.
-- For short-period studies, evaluate multiple locally collected daily journals through a separate backtesting workflow without seek.
-- For long-term studies, fetch historical data from providers such as Schwab or Massive and identify differences from locally collected polling evidence.
+- Keep single-day collection replay as an investigative/diagnostic tool with seek; a bounded fixed-observation study is a separate evaluation workflow, not a new seek mode.
+- Short-period studies may evaluate alternative indicators or decision rules on the same recorded stream, including multiple daily journals where useful. Conclusions remain conditional on actual symbol/time coverage, selection, sampling cadence, and stated missing-data rules.
+- For broader research and optimization, use provider-sourced historical datasets, cached locally when useful, and identify their differences from locally collected polling evidence.
 - Build historical back-testing on timestamped universe membership and instrument identity where those inputs exist, avoiding survivorship and look-ahead bias.
-- Compare full-journal short-period back-testing with back-testing from distilled daily files before choosing the long-term local-storage/query architecture.
+- Alternate membership or polling policies require adequate input coverage in the recorded or independently supplied data. If required observations are absent, mark the scenario unsupported rather than inventing what would have been collected. Interpolation or a carried-forward last value is not evidence of an unobserved acquisition. A general counterfactual membership simulator is not an initial Indicator Framework requirement.
+- Choose the long-term historical storage/query architecture around reusable provider datasets and derived calculations. Journal distillation remains useful for live support, diagnostics, audit, and explicitly bounded studies, but cannot create missing historical coverage or a complete market record.
 - Add algorithm evaluation and optimization against historical data only after the replay and data-quality foundation is trustworthy.
 - An independent algorithmic-trading component may eventually consume the same decision outputs, run in simulation/paper mode, undergo back-testing, and later control live trades. This remains conceptual and must be introduced behind explicit risk, brokerage, order-state, recovery, and audit controls.
 
@@ -340,6 +397,7 @@ Near-term work should be handled in small, testable weekly increments—normally
 
 ### Deferred
 
+- **Schwab request and retry metrics (November 27 decision):** defer detailed HTTP-attempt accounting across Uni, Focus, Hot, OHLCV and authentication. Future work should record SDK retries, response/error outcomes, retry waits and aggregate request rates to explain long acquisitions. Current application-call counters are not a retry-inclusive HTTP count. This work is not a prerequisite for the accepted five-OHLCV-attempts-per-rolling-minute policy or continued indicator development; see the November 27 update in `runbooks/Overlay_Unified_Release_Plan_2026-11-24.md`.
 - **Dashboard print refinement:** deferred until higher-value replay and membership work is complete.
 - **Dashboard date selector:** deferred. Initial seek uses the journal/date selected outside the dashboard; a later selector may choose one daily journal but will not create a multi-day seek or backtesting interface.
 - **Universe-selector GUI:** deferred. The first selector remains CLI/config driven.
@@ -352,6 +410,10 @@ Near-term work should be handled in small, testable weekly increments—normally
 - **Observation Overlay indicators, signals, news/event markers, and holdings:** deferred until the diagnostic MVP and active-polling hierarchy transition are validated.
 - **Observation Overlay configurable bar periods and alternate providers, including Massive:** deferred; the MVP uses cached Schwab five-minute OHLCV.
 - **Observation Overlay algorithm, optimization, and backtesting integration:** deferred behind replay fidelity, historical-data quality, and the separate backtesting architecture.
+
+- **Observation Overlay Alerts tab — retained polling warnings (December 2):** deferred GUI enhancement. Keep the independent desktop pop-ups and audible alarms; add read-only live and historical review of saved alert-condition changes, with detection time, affected channel, message and active/cleared state. Do not make operator warnings depend on the Overlay. See the [unified Overlay plan](runbooks/Overlay_Unified_Release_Plan_2026-11-24.md) for the current evidence source and limits.
+
+- **Observation Overlay Find and shared-symbol layout (December 2):** deferred GUI enhancement. Add the operator-designed Find Activity bar item and side panel, remove symbol search from Graph Setups, synchronize Find and Membership selection, and use one selected symbol across Membership, Charts and Indicators. Indicators should show active indicator values for that symbol, with a possible intraday plot of one selected indicator. Detailed Find and plotting behavior remain to be designed. See the [unified Overlay plan](runbooks/Overlay_Unified_Release_Plan_2026-11-24.md).
 
 ### Superseded or rejected directions
 
@@ -454,7 +516,7 @@ A GUI click, an accepted command, or a process exit code alone is insufficient w
 | D-014 | Clean dashboard server termination is complete; both supported methods are validated. | Completed |
 | D-015 | The recurring planning task is named **Weekly mb_package Project Review**. | Active |
 | D-016 | Historical seek is a single-day diagnostic feature. Journal/date selection remains external initially; a dashboard date selector is optional later. | Active |
-| D-017 | Short-period backtesting may use multiple local daily journals without seek; long-term backtesting should use provider-sourced historical data rather than waiting years for local collection. | Active |
+| D-017 | Short-period backtesting may use multiple local daily journals without seek; long-term backtesting should use provider-sourced historical data rather than waiting years for local collection. | Superseded by D-031 on 2026-11-28; historical wording retained |
 | D-018 | Seek uses normalized UTC timestamps at full stored microsecond precision; membership revisions use `effective_at_utc`, acquisitions use `completed_at_utc`, and whole-second manual input includes the complete displayed second. | Active |
 | D-019 | Legacy independent-channel journals replay faithfully with diagnostic hierarchy status; strict **Hot ⊆ Focus ⊆ Uni** validation applies to hierarchy-governed journals. | Active |
 | D-020 | A hierarchy revision is a complete Uni/Focus/Hot snapshot with one global per-session revision and one atomic publication boundary; acquisitions bind to that exact revision. | Active |
@@ -465,9 +527,12 @@ A GUI click, an accepted command, or a process exit code alone is insufficient w
 | D-025 | Current-day `OV_DECISION` is calculated from Schwab API candles over `00:00 <= start < 09:00 ET`; ToS volume is neither an input nor a required match. The production cutoff moved from 08:25 to 09:00 after the September 24 cutoff study showed 38/40 final-member agreement at 09:00 versus 33/40 at 08:25, while retaining 30 minutes of operational margin. | Active |
 | D-026 | ToS roster publication is outbound and unverified. No ToS CSV export/readback is required for OV, Focus, or adapter confirmation. | Active |
 | D-027 | After closing production defects exposed by the first live API-only session, the next feature priority is a playback-only, read-only, one-symbol/one-session Observation Overlay/OOOHLCV MVP. The concurrent hierarchy transition follows immediately afterward. | Active; September 24 production hardening is complete and the MVP resumes |
-| D-028 | Observation Overlay expansion features—live mode; multi-symbol/session/day views; indicators, signals, events, and holdings; configurable periods; alternate providers; and algorithm/backtesting use—are deferred, not dropped. | Active |
+| D-028 | Observation Overlay expansion features—live mode; multi-symbol/session/day views; indicators, signals, events, and holdings; configurable periods; alternate providers; and algorithm/backtesting use—are deferred, not dropped. | Historical deferral; first indicator scope superseded by D-032; other scopes retain their later dated decisions |
 | D-029 | A daily-universe snapshot must carry independently validated completed-session volume evidence. A next-morning `quote.totalVolume` snapshot is not accepted merely because the regular-trade timestamp still names the prior session. | Completed; same-date post-close gate live-validated September 24 |
 | D-030 | Keep opening Focus at 40 symbols while operational experience and multi-session evidence accumulate. Membership-cutoff and size refinements must not block the next project milestone; their meaningful later test is coverage of symbols promoted—or that should have been promoted—into Hot. | Active |
+| D-031 | Provider-sourced historical data is the primary path for broader research and optimization; caching it locally does not make it our collected polling evidence. Bounded short-term studies may use the actual recorded observation stream with explicit selection, coverage, cadence, and fidelity assumptions. Claims about different membership or sampling policies require adequate actual input data; absent observations must not be fabricated or silently inferred. General counterfactual membership simulation is not an initial framework requirement. | Active; user clarification 2026-11-28; refines and supersedes D-017 |
+| D-032 | Implement regular-session volume (#3) and `100 * regular_session_volume / shares_outstanding` (#4) together, then same-time historical cumulative relative volume (#5). Current price cancels from the accepted turnover definition; summed bar dollar volume and fixed-cap price weighting are not selected. The first adapter may use explicitly labeled completed five-minute bars with visible coverage and time limits. | Active; user selection 2026-11-29; supersedes the first-indicator deferral in D-028 |
+| D-033 | Retain provider history and prepared reference statistics under the configured market-data root: `history/reference_stats.sqlite3` and `history/provider_data/`. Reuse histories across symbols' dated calculations and code checkouts. Prepare a configured feature for opening Uni or requested symbols; a missing cache result must not block existing observation collection. Indicator #5 uses the cumulative median at the same supported time across the immediately prior 30 sessions; missing bars are not zero and shortened days contribute through their actual close. | Active; user approved shared local storage 2026-11-29. Store, explicit preparation commands and read-only indicator consumption implemented; automatic preparation scheduling remains subsequent work. |
 
 ## Maintenance protocol
 
@@ -601,3 +666,37 @@ A GUI click, an accepted command, or a process exit code alone is insufficient w
   volume, numeric quote outcomes, and hierarchy bands; and is absent unless an
   immutable cache is explicitly supplied. Cache acquisition and completed-day
   validation remain the next increment.
+
+### 2026-11-28 — Research-data scope and proposed Indicator Framework
+
+- Recorded the user's clarification that local-observation backtesting is not
+  absolutely excluded. A single-day or short-period study may hold the actual
+  observation stream fixed and evaluate supported calculations or decision
+  rules, with its coverage and collection assumptions stated.
+- Kept provider history as the primary source for broader research and
+  optimization, including locally cached provider historical API responses.
+  Suitable Massive history and account access remain possibilities to verify.
+- Distinguished those studies from alternate membership/sampling scenarios
+  that require observations the current journal never collected. Unsupported
+  inputs remain explicit; no general counterfactual reconstruction is required
+  before the first indicator.
+- Superseded D-017 with D-031 while preserving the older decision and update
+  log as historical records. The [Indicator Framework architecture proposal](contracts/Indicator_Framework_Architecture_2026-11-28.md)
+  develops these boundaries; its implementation choices remain proposed.
+
+### 2026-11-29 — Shared history and relative volume
+
+- Implemented a local SQLite reference catalog with retained raw/normalized
+  provider histories, source checks and dated versioned cumulative-median curves.
+- Added a local-only preparation command with optional bounded historical
+  acquisition for explicit symbols or a matched opening-Uni proposal.
+- Added indicator #5 to the existing Indicators tab, using the current volume's
+  actual supported boundary. Missing historical coverage or internal current
+  gaps withhold the ratio without disabling the first two indicators.
+- The combined experimental verifier passed 300/300 tests in 4.804 seconds,
+  zero failures/errors/skips, with external network and password prompts blocked.
+  Real provider history coverage and the third card's MasterBot desktop display
+  remain to be observed. No extra open-market session is required for that work.
+- Preserved the deferred transport/retry metrics and general research/trading
+  scope. The [preparation runbook](runbooks/Prepare_Volume_History_2026-11-29.md)
+  supplies the immediate saved-MSFT and opening-Uni commands.

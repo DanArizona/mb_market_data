@@ -287,6 +287,51 @@ h1 {
   border-color: var(--line);
 }
 
+/* Dash 2.x uses React Select's legacy classes; Dash 4 uses .dash-dropdown.
+   Keep both generations readable with the selected workspace theme. */
+.replay-speed-dropdown .Select-control,
+.replay-speed-dropdown .Select.is-open > .Select-control,
+.replay-speed-dropdown .Select.is-focused > .Select-control {
+  border-color: var(--line) !important;
+  background: var(--surface-raised) !important;
+  color: var(--ink) !important;
+}
+
+.replay-speed-dropdown .Select-value-label,
+.replay-speed-dropdown .Select-placeholder,
+.replay-speed-dropdown .Select-input input {
+  color: var(--ink) !important;
+}
+
+.replay-speed-dropdown .Select-arrow {
+  border-top-color: var(--muted);
+}
+
+.replay-speed-dropdown .Select-menu-outer {
+  border-color: var(--line) !important;
+  background: var(--surface-raised) !important;
+  color: var(--ink) !important;
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.18);
+}
+
+.replay-speed-dropdown .Select-menu-outer .VirtualizedSelectOption,
+.replay-speed-dropdown .Select-menu-outer .Select-option {
+  background: var(--surface-raised) !important;
+  color: var(--ink) !important;
+}
+
+.replay-speed-dropdown .Select-menu-outer .VirtualizedSelectFocusedOption,
+.replay-speed-dropdown .Select-menu-outer .Select-option.is-focused {
+  background: var(--sea-soft) !important;
+  color: var(--ink) !important;
+}
+
+.replay-speed-dropdown .Select-menu-outer .VirtualizedSelectSelectedOption,
+.replay-speed-dropdown .Select-menu-outer .Select-option.is-selected {
+  color: var(--sea) !important;
+  font-weight: 750;
+}
+
 .replay-position {
   min-width: 0;
 }
@@ -380,6 +425,40 @@ h1 {
 
 .metric-grid {
   grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.monitor-metric-grid,
+.monitor-channel-grid {
+  gap: 0.55rem;
+  margin-top: 0.55rem;
+}
+
+.monitor-metric-grid .metric-card {
+  padding: 0.55rem 0.75rem;
+}
+
+.monitor-metric-grid .metric-card strong {
+  font-size: 1.1rem;
+}
+
+.monitor-context-note {
+  margin: 0.4rem 0 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.monitor-channel-grid .channel-card {
+  padding: 0.55rem 0.75rem;
+}
+
+.monitor-channel-grid .channel-card-value {
+  margin-top: 0.2rem;
+  font-size: 1.4rem;
+}
+
+.monitor-channel-grid .channel-card-detail {
+  margin-top: 0.1rem;
+  font-size: 0.76rem;
 }
 
 .channel-grid {
@@ -644,8 +723,12 @@ h1 {
   fill-opacity: 0.55 !important;
 }
 
+/* Plotly's SVG hover fill must be overridden for both chart surfaces.
+   Layout hoverlabel alone does not preserve the intended alpha on every trace. */
 .overlay-chart .hoverlayer .hovertext path,
-.overlay-chart .hoverlayer .hovertext rect {
+.overlay-chart .hoverlayer .hovertext rect,
+#stored-indicator-plot .hoverlayer .hovertext path,
+#stored-indicator-plot .hoverlayer .hovertext rect {
   fill: var(--overlay-hover-bg) !important;
   fill-opacity: 1 !important;
   stroke: var(--overlay-hover-border) !important;
@@ -656,6 +739,15 @@ h1 {
   margin-top: 0.85rem;
   padding: 1rem;
   border-radius: 0.75rem;
+}
+
+.monitor-table-panel {
+  margin-top: 0.55rem;
+  padding: 0.7rem;
+}
+
+.monitor-table-panel .table-heading {
+  padding-bottom: 0.5rem;
 }
 
 .table-heading {
@@ -875,8 +967,935 @@ h1 {
   }
 }
 /* Operational health remains visible above both Monitor and Chart tabs. */
-.acquisition-health-panel { padding: 12px 16px; margin: 12px 0; border: 1px solid #b88423; border-radius: 8px; overflow-x: auto; }
+.acquisition-health-panel { padding: 8px 12px; margin: 8px 0; border: 1px solid #b88423; border-radius: 8px; overflow-x: auto; }
 .acquisition-health-panel h3 { margin: 0 0 8px; }
 .acquisition-health-panel p { margin: 5px 0; }
 .acquisition-health-panel table { width: 100%; border-collapse: collapse; }
 .acquisition-health-panel th, .acquisition-health-panel td { text-align: left; padding: 7px 9px; vertical-align: top; border-bottom: 1px solid #80808055; }
+.acquisition-health-panel:has(.acquisition-health-unavailable) {
+  border-color: var(--line);
+  color: var(--muted);
+}
+.acquisition-health-unavailable {
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+.acquisition-health-unavailable strong { color: var(--ink); }
+
+/* Workspace shell: independent activity bar, settings panel, and tabbed content. */
+.dashboard-shell {
+  display: grid;
+  grid-template-columns: 3.6rem auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(70vh, 1fr);
+  align-items: stretch;
+  width: 100%;
+  max-width: 2200px;
+  padding: 0.6rem;
+}
+
+.dashboard-shell .topbar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-width: 0;
+  padding: 0.45rem 0.8rem 0.65rem;
+}
+
+.activity-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.2rem;
+  grid-column: 1;
+  grid-row: 2;
+  padding: 0.55rem 0;
+  border: 1px solid var(--line);
+  border-right: 0;
+  border-radius: 0.7rem 0 0 0.7rem;
+  background: var(--surface);
+}
+
+.activity-button {
+  display: grid;
+  min-height: 3.35rem;
+  place-items: center;
+  border: 0;
+  border-left: 3px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.activity-button:hover,
+.activity-button:focus-visible {
+  color: var(--ink);
+  background: var(--surface-raised);
+}
+
+.activity-button:focus-visible {
+  outline: 2px solid var(--sea);
+  outline-offset: -2px;
+}
+
+.activity-button-selected {
+  border-left-color: var(--sea);
+  color: var(--sea);
+  background: var(--surface-raised);
+}
+
+.activity-glyph {
+  font-size: 1.55rem;
+  line-height: 1;
+}
+
+.activity-accessible-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.overlay-sidebar,
+.dashboard-shell .replay-controls {
+  grid-column: 2;
+  grid-row: 2;
+  width: clamp(260px, 24vw, 380px);
+  min-width: 260px;
+  max-width: min(600px, 50vw);
+  min-height: 70vh;
+  max-height: calc(100vh - 5.5rem);
+  overflow: auto;
+  resize: horizontal;
+  border: 1px solid var(--line);
+  border-radius: 0 0.7rem 0.7rem 0;
+  background: var(--surface-glass);
+}
+
+.overlay-sidebar {
+  padding: 1.1rem 0.95rem;
+}
+
+.side-section h2,
+.side-section-title {
+  margin: 0 0 0.85rem;
+  font-size: 1.02rem;
+  font-weight: 800;
+}
+
+.side-section p,
+.sidebar-information-list {
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.sidebar-information-list dt {
+  margin-top: 0.85rem;
+  color: var(--ink);
+  font-weight: 750;
+}
+
+.sidebar-information-list dd {
+  margin: 0.15rem 0;
+}
+
+.dashboard-shell .replay-controls {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 1rem;
+  margin: 0;
+  padding: 1.1rem 0.95rem;
+  box-shadow: none;
+}
+
+.dashboard-shell .replay-controls .button-row {
+  flex-wrap: wrap;
+}
+
+.dashboard-shell .replay-controls .replay-position {
+  grid-column: auto;
+}
+
+.dashboard-shell .replay-controls .replay-readout {
+  flex-wrap: wrap;
+}
+
+.overlay-sidebar .overlay-display-controls {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  padding: 0;
+  border: 0;
+}
+
+.main-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  grid-column: 3;
+  grid-row: 2;
+  min-width: 0;
+  margin-left: 0.35rem;
+}
+
+.workspace-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: var(--surface);
+}
+
+.workspace-mode-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.95rem;
+}
+
+.workspace-mode-heading {
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.035em;
+  color: var(--muted);
+}
+
+.workspace-mode-control {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.18rem;
+  padding: 0.24rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--surface-raised);
+}
+
+.workspace-mode-control label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0.38rem 0.65rem;
+  border: 1px solid transparent;
+  border-radius: 0.45rem;
+  color: var(--ink);
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.workspace-mode-control label:has(input:checked) {
+  border-color: var(--sea);
+  background: var(--sea-soft);
+  color: var(--sea);
+}
+
+.workspace-mode-control label:has(input:disabled) {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.workspace-mode-control input {
+  margin: 0;
+  accent-color: var(--sea);
+}
+
+.workspace-mode-control label:focus-within {
+  outline: 2px solid var(--sea);
+  outline-offset: 1px;
+}
+
+.workspace-mode-context {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  align-items: flex-end;
+  text-align: right;
+}
+
+.workspace-mode-status {
+  font-size: 0.82rem;
+  color: var(--sea);
+}
+
+.workspace-mode-note {
+  font-size: 0.73rem;
+  color: var(--muted);
+}
+
+.dashboard-shell .dashboard-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0.25rem 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: var(--surface);
+}
+
+.dashboard-shell .dashboard-tab {
+  background: var(--surface) !important;
+}
+
+.dashboard-shell .dashboard-tab-selected {
+  background: var(--surface-raised) !important;
+}
+
+.dashboard-shell .overlay-workspace {
+  display: block;
+}
+
+.dashboard-shell .overlay-workspace .overlay-chart {
+  width: 100%;
+}
+
+.workspace-placeholder {
+  margin-top: 0.85rem;
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--surface-glass);
+}
+
+.workspace-placeholder h2 {
+  margin-bottom: 0.5rem;
+  font-size: 1.1rem;
+}
+
+.workspace-placeholder p {
+  color: var(--muted);
+}
+
+.membership-explorer {
+  margin-top: 0.85rem;
+}
+
+.membership-heading,
+.membership-tier-heading,
+.membership-details-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.membership-heading h2 {
+  font-size: 1.15rem;
+}
+
+.membership-heading p,
+.membership-explanation,
+.membership-editing-note,
+.membership-details-note {
+  margin: 0.3rem 0 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.membership-readonly,
+.membership-tier-count,
+.membership-band {
+  border: 1px solid var(--sea);
+  border-radius: 0.45rem;
+  padding: 0.32rem 0.55rem;
+  color: var(--sea);
+  font-size: 0.73rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.membership-explanation {
+  margin: 0.75rem 0;
+}
+
+.membership-tier-columns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(145px, 0.75fr)) minmax(285px, 1.7fr);
+  gap: 0.65rem;
+  align-items: start;
+}
+
+.membership-tier,
+.membership-inspector {
+  min-width: 0;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface-glass);
+}
+
+.membership-tier-heading {
+  margin-bottom: 0.6rem;
+}
+
+.membership-tier-heading h3 {
+  font-size: 1rem;
+}
+
+.membership-symbol-grid {
+  width: 100%;
+}
+
+.membership-lookup-column {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.membership-search-panel {
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface-glass);
+  padding: 0.8rem;
+}
+
+.membership-search-title,
+.membership-inspector-title {
+  font-size: 0.98rem;
+  margin: 0;
+}
+
+.membership-search-row {
+  display: flex;
+  gap: 0.4rem;
+  margin: 0.55rem 0 0.15rem;
+}
+
+.membership-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  border-radius: 0.4rem;
+  color: var(--ink);
+  font: inherit;
+  padding: 0.5rem;
+}
+
+.membership-find-button {
+  flex: 0 0 auto;
+  border: 1px solid var(--sea);
+  border-radius: 0.4rem;
+  padding: 0.4rem 0.7rem;
+  background: var(--sea-soft);
+  color: var(--sea);
+  cursor: pointer;
+  font-weight: 700;
+}
+
+/* Controlled Real Time drag creates only an advisory Preview; the
+   effective roster remains driven by the authoritative worker journal. */
+.membership-drag-instructions {
+  margin: 0.2rem 0 0.35rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.membership-drag-status {
+  margin: 0 0 0.65rem;
+  color: var(--sea);
+  font-size: 0.78rem;
+}
+.membership-tier.membership-drop-ready {
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.membership-tier.membership-drop-target {
+  border: 2px dashed var(--sea);
+  box-shadow: inset 0 0 0 2px var(--sea-soft);
+  background: var(--surface-raised);
+}
+.membership-tier .ag-row-drag { cursor: grab; }
+.membership-tier .ag-row-drag:active { cursor: grabbing; }
+
+.operator-controls-panel {
+  max-height: none;
+  overflow: visible;
+}
+.operator-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.7rem;
+  min-width: 0;
+  font-size: 0.8rem;
+}
+.operator-action-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin-bottom: 0.65rem;
+}
+.operator-controls-panel .control-button {
+  width: 100%;
+  margin-top: 0.55rem;
+}
+.operator-controls-panel .control-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.operator-controls-panel .membership-search-status {
+  overflow-wrap: anywhere;
+}
+.operator-controls-panel .Select-control,
+.operator-controls-panel .Select-menu-outer {
+  background: var(--surface-raised);
+  color: var(--ink);
+  border-color: var(--line);
+}
+.operator-controls-panel .Select-value-label,
+.operator-controls-panel .Select-placeholder {
+  color: var(--ink) !important;
+}
+
+.membership-search-input:focus-visible,
+.membership-find-button:focus-visible {
+  outline: 2px solid var(--sea);
+  outline-offset: 1px;
+}
+
+.membership-search-status {
+  margin: 0.6rem 0;
+  min-height: 1.1rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.membership-inspector {
+  margin-top: 0;
+  max-height: min(52vh, 620px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.membership-inspector .membership-details-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 0.7rem;
+  margin-top: 0.65rem;
+}
+.membership-inspector .membership-details-grid dd {font-size: 0.82rem;}
+
+
+.membership-details-heading h3 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.membership-details-heading p {
+  margin: 0.15rem 0 0;
+  color: var(--muted);
+}
+
+.membership-band-hot {
+  border-color: #d100d1;
+  color: #d100d1;
+}
+
+.membership-band-uni,
+.membership-tier-uni .membership-tier-heading h3,
+.membership-tier-uni .membership-tier-count {
+  border-color: #00bcd4;
+  color: #00bcd4;
+}
+
+.membership-band-focus,
+.membership-tier-focus .membership-tier-heading h3,
+.membership-tier-focus .membership-tier-count {
+  border-color: #d4a017;
+  color: #d4a017;
+}
+
+.membership-tier-hot .membership-tier-heading h3,
+.membership-tier-hot .membership-tier-count {
+  border-color: #d100d1;
+  color: #d100d1;
+}
+
+.theme-light .membership-band-uni,
+.theme-light .membership-tier-uni .membership-tier-heading h3,
+.theme-light .membership-tier-uni .membership-tier-count { color: #006d89; border-color: #006d89; }
+.theme-light .membership-band-focus,
+.theme-light .membership-tier-focus .membership-tier-heading h3,
+.theme-light .membership-tier-focus .membership-tier-count { color: #885900; border-color: #885900; }
+.theme-light .membership-band-hot,
+.theme-light .membership-tier-hot .membership-tier-heading h3,
+.theme-light .membership-tier-hot .membership-tier-count { color: #a000a0; border-color: #a000a0; }
+
+.membership-details-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem 1.1rem;
+  margin: 1rem 0 0;
+}
+
+.membership-details-grid div {
+  min-width: 0;
+}
+
+.membership-details-grid dt {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.membership-details-grid dd {
+  margin: 0.2rem 0 0;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.membership-editing-note {
+  margin-top: 0.75rem;
+}
+
+@media (max-width: 1250px) {
+  .membership-tier-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .membership-details-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 750px) {
+  .membership-tier-columns,
+  .membership-details-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .membership-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+@media (max-width: 900px) {
+  .dashboard-shell {
+    grid-template-columns: 3.6rem minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(65vh, 1fr);
+  }
+
+  .activity-rail {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .overlay-sidebar,
+  .dashboard-shell .replay-controls {
+    grid-column: 2;
+    grid-row: 2;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    min-height: 15rem;
+    max-height: 35vh;
+    resize: none;
+  }
+
+  .main-workspace {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    margin: 0.5rem 0 0;
+  }
+
+  .workspace-mode-context {
+    align-items: flex-start;
+    text-align: left;
+  }
+}
+
+@media print {
+  .dashboard-shell {
+    display: block;
+  }
+
+  .activity-rail,
+  .overlay-sidebar,
+  .dashboard-shell .replay-controls {
+    display: none !important;
+  }
+}
+
+/* Updated operator-supplied Find artwork; tint only for light-theme contrast. */
+.activity-find-icon {
+  display: block;
+  width: 1.75rem;
+  height: 1.75rem;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.theme-light .activity-find-icon {
+  filter: brightness(0);
+}
+
+/* Keep the three desktop tracks stable. Only the clipping slot changes width;
+   switching activities changes display inside the slot, not its dimensions. */
+.activity-panel-slot {
+  --activity-panel-width: clamp(260px, 24vw, 380px);
+  grid-column: 2;
+  grid-row: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-self: start;
+  width: var(--activity-panel-width);
+  min-width: 0;
+  max-width: min(600px, 50vw);
+  min-height: 70vh;
+  max-height: calc(100vh - 5.5rem);
+  overflow: hidden;
+  resize: horizontal;
+  transition: width 200ms ease-in-out, visibility 0s linear;
+}
+
+.activity-panel-slot > .overlay-sidebar,
+.dashboard-shell .activity-panel-slot > .replay-controls {
+  grid-column: 1;
+  grid-row: 1;
+  width: var(--activity-panel-width);
+  max-width: min(600px, 50vw);
+  resize: none;
+}
+
+.dashboard-shell[data-panels-retracted="true"] > .activity-panel-slot {
+  width: 0 !important;
+  visibility: hidden;
+  pointer-events: none;
+  resize: none;
+  transition: width 200ms ease-in-out, visibility 0s linear 200ms;
+}
+
+.activity-panel-slot[data-manual-resize="true"] {
+  transition: none;
+}
+
+.information-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.information-copy-control {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.information-group {
+  border-top: 1px solid var(--line);
+  margin-top: 0.55rem;
+  padding-top: 0.35rem;
+  min-width: 0;
+}
+
+.information-group > summary {
+  color: var(--ink);
+  font-size: 0.94rem;
+  font-weight: 750;
+  padding: 0.45rem 0.25rem;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 0.25rem;
+}
+
+.information-group > summary:hover {
+  background: var(--surface-raised);
+}
+
+.information-group > summary:focus-visible {
+  outline: 2px solid var(--sea);
+  outline-offset: -2px;
+}
+
+.information-group > summary::marker {
+  color: var(--sea);
+}
+
+.information-group > .sidebar-information-list {
+  margin: 0.2rem 0 0.75rem 0.25rem;
+}
+
+.information-group > .information-session-symbol {
+  margin-bottom: 0;
+}
+
+.sidebar-information-list dd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Preserve the existing compact responsive layout on narrow displays. */
+@media (max-width: 900px) {
+  .activity-panel-slot {
+    width: 100% !important;
+    max-width: none;
+    min-height: 15rem;
+    max-height: 35vh;
+    resize: none;
+    transition: none;
+  }
+
+  .activity-panel-slot > .overlay-sidebar,
+  .dashboard-shell .activity-panel-slot > .replay-controls {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .dashboard-shell[data-panels-retracted="true"] {
+    grid-template-columns: 3.6rem minmax(0, 1fr);
+    grid-template-rows: auto minmax(70vh, 1fr);
+  }
+
+  .dashboard-shell[data-panels-retracted="true"] > .activity-panel-slot {
+    display: none;
+  }
+
+  .dashboard-shell[data-panels-retracted="true"] > .main-workspace {
+    grid-column: 2;
+    grid-row: 2;
+    margin: 0 0 0 0.35rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-panel-slot,
+  .dashboard-shell[data-panels-retracted="true"] > .activity-panel-slot {
+    transition: none;
+  }
+}
+
+@media print {
+  .activity-panel-slot {
+    display: none !important;
+  }
+}
+
+
+/* Historical session calendar. The portal escapes the clipped activity panel. */
+.historical-date-controls { display:grid; gap:0.5rem; min-width:0; }
+.historical-date-controls > label { color:var(--muted); font-size:0.78rem; font-weight:750; }
+.historical-date-row { display:flex; gap:0.35rem; align-items:center; }
+.historical-date-row .control-button { padding:0.4rem 0.55rem; font-size:1.12rem; flex:0 0 auto; }
+.historical-date-picker { flex:1; min-width:0; }
+.historical-date-picker .SingleDatePicker,
+.historical-date-picker .SingleDatePickerInput,
+.historical-date-picker .DateInput { width:100%; }
+.historical-date-picker .SingleDatePickerInput,
+.historical-date-picker .DateInput,
+.historical-date-picker .DateInput_input {
+  background:var(--surface-raised); color:var(--ink); border-color:var(--line);
+  border-radius:0.4rem; box-sizing:border-box;
+}
+.historical-date-picker .DateInput_input { font-size:0.88rem; padding:0.45rem 0.6rem; }
+.historical-date-status { color:var(--muted); font-size:0.75rem; overflow-wrap:anywhere; }
+.SingleDatePicker_picker__portal { z-index:10000 !important; }
+/* React Dates portal can be mounted outside the themed dashboard. */
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .DayPicker,
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarMonth,
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarMonthGrid,
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .DayPickerNavigation_button {
+  background:#102136; color:#eef7ff; border-color:#20364b;
+}
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarMonth_caption,
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .DayPicker_weekHeader {
+  color:#eef7ff;
+}
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarDay__default {
+  background:#102136; color:#eef7ff; border-color:#20364b;
+}
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarDay__blocked_calendar,
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarDay__blocked_out_of_range {
+  background:#0b1828; color:#65788b; border-color:#20364b;
+}
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarDay__selected {
+  background:#34d6ad; color:#06101c; border-color:#34d6ad;
+}
+body:has(.dashboard-shell.theme-dark) .SingleDatePicker_picker__portal .CalendarDay__default:not(.CalendarDay__blocked_calendar):not(.CalendarDay__blocked_out_of_range):hover {
+  background:#24465d; color:#eef7ff;
+}
+
+
+/* The workspace mode selector lives with the calendar and replay controls. */
+.replay-controls .workspace-mode-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 0.35rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+.replay-controls .workspace-mode-heading { margin: 0; }
+.replay-controls .workspace-mode-control { width: 100%; box-sizing: border-box; }
+.replay-controls .workspace-mode-note { margin: 0; line-height: 1.4; }
+.workspace-context-bar { justify-content: flex-end; }
+.replay-controls .DateInput_input__disabled,
+.replay-controls .replay-seek-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* In Real Time only, labels and disabled replay values use the theme's quiet
+   color. Do not dim the mode selector or the committed-stream status/readout. */
+.replay-controls-live .historical-date-controls > label,
+.replay-controls-live .seek-control > span,
+.replay-controls-live .speed-control > span {
+  color: var(--quiet);
+}
+.replay-controls-live .replay-speed-dropdown .Select-control,
+.replay-controls-live .replay-speed-dropdown .Select-value-label,
+.replay-controls-live .replay-speed-dropdown .Select-placeholder,
+.replay-controls-live .replay-speed-dropdown .Select-input input {
+  color: var(--quiet) !important;
+  cursor: not-allowed;
+}
+.replay-controls-live .replay-speed-dropdown .Select-arrow {
+  border-top-color: var(--quiet);
+}
+.replay-controls-live .replay-speed-dropdown .dash-dropdown {
+  color: var(--quiet);
+  cursor: not-allowed;
+  border-color: var(--line);
+}
+.replay-controls-live .replay-speed-dropdown .dash-dropdown:hover {
+  border-color: var(--line);
+}
+
+/* The separate operator-demo stylesheet contains global header/input styles.
+   Override within this workspace so both themes retain readable controls. */
+.dashboard-shell.theme-light .topbar {
+  background: linear-gradient(110deg, #e1f2ee, var(--surface) 46%);
+  color: var(--ink);
+}
+.dashboard-shell .replay-seek-input {
+  background: var(--surface-raised);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+}
+.dashboard-shell .replay-seek-input::placeholder {
+  color: var(--muted);
+}
+.dashboard-shell .replay-seek-input:focus-visible {
+  outline: 2px solid var(--sea);
+  outline-offset: 1px;
+}
+.find-membership-browser {
+  border-top: 1px solid var(--line);
+  margin-top: 0.8rem;
+  padding-top: 0.8rem;
+  min-width: 0;
+}
+.find-tier-dropdown { margin-top: 0.35rem; }
+.find-membership-browser .membership-search-status { margin: 0.4rem 0; }
+.find-symbol-grid { cursor: pointer; }

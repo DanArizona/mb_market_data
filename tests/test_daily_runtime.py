@@ -55,11 +55,16 @@ class RuntimeTests(unittest.TestCase):
             self.assertTrue(all(c['cadence_profile']=='interleaved-v1' for c in configs))
         for f in self.root.rglob('*'):
             if f.is_file():self.assertNotIn(canary.encode(),f.read_bytes(),str(f))
-    def exercise_controller(self,selection_fails=False,uni_crashes=False,stop_collection=False,post_fails=False):
+    def exercise_controller(self,selection_fails=False,uni_crashes=False,stop_collection=False,post_fails=False,
+                            close_minute=31,ohlcv_status=None,history_delay=None,admission_mode=None):
         # Shortened logical scenario; process launching is substituted here.
         # Actual child probe process boundary is independently tested above.
-        self.plan['closes_at']=self.clock().replace(minute=31,second=0).isoformat()
+        self.plan['closes_at']=self.clock().replace(minute=close_minute,second=0).isoformat()
         self.plan['postclose_delay_seconds']=1;self.plan['postclose_window_seconds']=60
+        if history_delay is not None:
+            self.plan.update(next_history_max_requests=2,next_history_window_seconds=120)
+        if admission_mode is not None:
+            self.plan['admission_history_max_requests']=2
         launched=[];post_called=[];controller=self
         class Proc:
             pid=100
@@ -76,16 +81,35 @@ class RuntimeTests(unittest.TestCase):
                         self.returncode=0
                 if self.role=='uni' and uni_crashes:self.returncode=2
                 if self.role=='postclose':
-                    post_called.append(controller.clock())
-                    atomic_json(controller.state/'postclose-status.json',{'status':'INCOMPLETE' if post_fails else 'READY'})
-                    self.returncode=2 if post_fails else 0
+                    if history_delay is None:
+                        post_called.append(controller.clock())
+                        atomic_json(controller.state/'postclose-status.json',{'status':'INCOMPLETE' if post_fails else 'READY'})
+                        self.returncode=2 if post_fails else 0
+                    else:
+                        identity={'worker_pid':self.pid,'owner_pid':os.getpid()}
+                        if not post_called:
+                            post_called.append(controller.clock())
+                            atomic_json(controller.state/'postclose-status.json',
+                                        dict(identity,status='INCOMPLETE' if post_fails else 'READY',membership_published=not post_fails))
+                        if post_fails:
+                            self.returncode=2
+                        else:
+                            elapsed=(controller.clock()-post_called[0]).total_seconds()
+                            finished=elapsed>=history_delay
+                            atomic_json(controller.state/'next-history-status.json',
+                                        dict(identity,status='READY' if finished else 'RUNNING',ready_symbols=2 if finished else 1))
+                            if finished:self.returncode=0
                 return self.returncode
             def wait(self,timeout=None):self.returncode=self.returncode or 0;return self.returncode
             def terminate(self):self.returncode=-1
         def spawn(role,*a,**k):
             launched.append(role)
+            if role=='admission-history' and admission_mode=='spawn-fails':raise OSError('offline launch failure')
             if stop_collection and role=='uni':(self.state/'stop.request').write_text('test stop collection')
-            return Proc(role)
+            proc=Proc(role)
+            if role=='ohlcv' and ohlcv_status is not None:
+                atomic_json(self.state/'ohlcv'/'status.json',ohlcv_status(proc.pid))
+            return proc
         with patch.object(rt,'now',self.clock),patch.object(rt,'prepared_client',return_value=Mock()),\
              patch.object(rt,'spawn',side_effect=spawn),patch.object(rt,'health_snapshot',return_value={}),\
              patch.object(rt.time,'sleep',side_effect=self.clock.sleep):
@@ -95,6 +119,23 @@ class RuntimeTests(unittest.TestCase):
         launched,post,result=self.exercise_controller()
         self.assertEqual(launched,['uni','selection','focus','postclose']);self.assertTrue(post)
         self.assertIn('r1 PUBLISHED',result['selection_status']);self.assertEqual(result['next_session_status']['status'],'READY')
+    def test_explicit_late_controller_continues_collection_and_marks_partial_closeout(self):
+        ensure_opening(self.plan)
+        self.clock.now=self.clock().replace(hour=10,minute=0,second=0)
+        self.plan=configure_late_start(self.plan,self.clock()+timedelta(minutes=1))
+        launched,post,result=self.exercise_controller(close_minute=8)
+        self.assertEqual(launched,['uni','selection','focus','postclose'])
+        self.assertTrue(post)
+        self.assertTrue(result['late_start'])
+        self.assertIn('r1 PUBLISHED',result['selection_status'])
+        self.assertEqual(result['next_session_status']['status'],'READY')
+        self.assertEqual(result['phase'],'FINISHED_WITH_FINDINGS')
+        self.assertIn('PARTIAL SESSION',rt.readable_status(result))
+        store=QuoteObservationStore(self.plan['journal'],session_date=self.day,schema_version=2)
+        r0,r1=store.membership_revisions_in_effective_order()
+        self.assertEqual(r1.source,LATE_METHOD)
+        self.assertEqual(r1.effective_at,self.clock().replace(hour=10,minute=6,second=0,microsecond=0))
+
     def test_uni_crash_does_not_cancel_postclose_handoff(self):
         launched,post,result=self.exercise_controller(uni_crashes=True)
         self.assertTrue(post);self.assertEqual(result['next_session_status']['status'],'READY')
@@ -108,6 +149,30 @@ class RuntimeTests(unittest.TestCase):
     def test_postclose_failure_not_reported_as_ready(self):
         launched,post,result=self.exercise_controller(post_fails=True)
         self.assertEqual(result['next_session_status']['status'],'INCOMPLETE')
+    def test_history_can_finish_after_original_roster_deadline(self):
+        launched,post,result=self.exercise_controller(history_delay=75)
+        self.assertTrue(post)
+        self.assertEqual(result['next_session_status']['status'],'READY')
+        self.assertEqual(result['next_history_status']['status'],'READY')
+        self.assertEqual(result['phase'],'FINISHED')
+    def test_history_timeout_preserves_published_roster(self):
+        launched,post,result=self.exercise_controller(history_delay=240)
+        self.assertTrue(post)
+        self.assertEqual(result['next_session_status']['status'],'READY')
+        self.assertEqual(result['next_history_status']['status'],'INCOMPLETE')
+        self.assertEqual(result['next_history_status']['ready_symbols'],1)
+        self.assertEqual(result['phase'],'FINISHED_WITH_FINDINGS')
+    def test_admission_history_opt_in_launches_after_open_and_preserves_handoff(self):
+        launched,post,result=self.exercise_controller(close_minute=33,admission_mode='enabled')
+        self.assertEqual(launched,['uni','selection','focus','admission-history','postclose'])
+        self.assertTrue(post)
+        self.assertEqual(result['next_session_status']['status'],'READY')
+    def test_admission_history_spawn_failure_does_not_abort_controller(self):
+        launched,post,result=self.exercise_controller(close_minute=33,admission_mode='spawn-fails')
+        self.assertEqual(launched.count('admission-history'),1)
+        self.assertTrue(post)
+        self.assertEqual(result['services']['admission-history']['status']['state'],'UNAVAILABLE')
+        self.assertEqual(result['next_session_status']['status'],'READY')
     def test_exit_session_cancels_preparation_and_closes_only_owned(self):
         self.state.mkdir(parents=True);atomic_json(self.state/'plan.json',self.plan)
         (self.state/'exit.request').write_text('exit')
