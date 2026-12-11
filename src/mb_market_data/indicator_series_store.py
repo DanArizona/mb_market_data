@@ -106,7 +106,7 @@ def _parameters(target,rolling_seconds):
 
 
 def configuration(*,session_date,session_open,session_close,rolling_seconds,
-                  active_targets=INITIAL_TARGETS,source_identity,implementation_identity):
+                  active_targets=INITIAL_TARGETS,source_identity,implementation_identity,symbols=None):
     targets=tuple(active_targets)
     if (not targets or len(set(targets))!=len(targets)
             or any(t not in INITIAL_TARGETS for t in targets)):
@@ -120,8 +120,17 @@ def configuration(*,session_date,session_open,session_close,rolling_seconds,
         raise ValueError("Invalid session schedule")
     if not isinstance(source_identity,dict) or not source_identity or not implementation_identity:
         raise ValueError("Source and implementation identities are required")
+    # Optional selected-symbol generation retains all source events but
+    # materializes only the explicitly selected affected symbols.
+    selection = {}
+    if symbols is not None:
+        selected = tuple(symbols)
+        if (not selected or any(not isinstance(s,str) or not s or s!=s.strip().upper()
+                                for s in selected) or len(set(selected))!=len(selected)):
+            raise ValueError("Select distinct canonical symbols")
+        selection["symbols"] = sorted(selected)
     # Freeze via JSON normalization, including target ordering and parameters.
-    return json.loads(_json({
+    return json.loads(_json({**selection,
         "contract":"indicator-series-generation-v1","session_date":str(session_date),
         "opening_us":_us(session_open),"closing_us":_us(session_close),
         "reference_policy":REFERENCE_POLICY,"rolling_seconds":rolling_seconds,
@@ -188,9 +197,11 @@ class IndicatorSeriesWriter:
             session_close=_time(self.config["closing_us"]),rolling_seconds=self.config["rolling_seconds"],
             active_targets=tuple(self.targets),source_identity=self.config["source_identity"],
             implementation_identity=self.config["implementation_identity"],
+            symbols=self.config.get("symbols"),
         )
         if validated!=self.config:
             raise ValueError("Invalid target or reference configuration")
+        self.selected=set(self.config["symbols"]) if "symbols" in self.config else None
         self.commit_points=commit_points
         self.connection=None
         self.failed=False
@@ -299,15 +310,24 @@ class IndicatorSeriesWriter:
             next_tiers.update(dict.fromkeys(revision.hot_symbols,MembershipBand.HOT.value))
             expected={s for s in self.tiers.keys()|next_tiers.keys()
                       if self.tiers.get(s)!=next_tiers.get(s)}
+            if self.selected is not None:
+                expected &= self.selected
             if symbols!=expected:
-                raise ValueError("Membership event must retain every changed-symbol evaluation")
+                raise ValueError("Membership event must retain every changed-symbol evaluation" if self.selected is None
+                                 else "Membership event must retain every selected changed-symbol evaluation")
             self.tiers=next_tiers
             self.tracked.update(next_tiers)
             self.revision=revision.revision
-        elif (self.revision<0 or identity.channel_revision>self.revision
-                or symbols!={r.symbol for r in event.observations}
-                or not symbols<=self.tracked):
-            raise ValueError("Quote event must retain every affected-symbol evaluation")
+        else:
+            expected={r.symbol for r in event.observations}
+            if (self.revision<0 or identity.channel_revision>self.revision
+                    or not expected<=self.tracked):
+                raise ValueError("Quote event membership is invalid")
+            if self.selected is not None:
+                expected &= self.selected
+            if symbols!=expected:
+                raise ValueError("Quote event must retain every affected-symbol evaluation" if self.selected is None
+                                 else "Quote event must retain every selected affected-symbol evaluation")
         seq=self.event_count+1
         event_row=(seq,event.event_id,evaluated,event.kind.value,identity.content_sha256)
         self.connection.execute("INSERT INTO events VALUES(?,?,?,?,?)",event_row)
@@ -420,6 +440,9 @@ def verify_generation(path,*,allow_sealed=False):
                 raise ValueError("Indicator event sequence is not contiguous")
             _feed(event_digest,row)
         refs=connection.execute("SELECT symbol,payload FROM history_reference ORDER BY symbol").fetchall()
+        selected=set(config["symbols"]) if "symbols" in config else None
+        if selected is not None and not {s for s,_ in refs}<=selected:
+            raise ValueError("Unexpected unselected historical reference")
         entries=[]
         point_count=0
         reasons=dict(connection.execute("SELECT reason_id,reason FROM reasons"))
@@ -428,7 +451,8 @@ def verify_generation(path,*,allow_sealed=False):
                 "point_count,points_sha256 FROM series ORDER BY symbol,definition_id"):
             symbol,target,version,unit,parameters,deps,count,checksum=row
             t=targets.get(target)
-            if (t is None or (version,unit,parameters,deps)!=(t["version"],t["unit"],
+            if ((selected is not None and symbol not in selected)
+                    or t is None or (version,unit,parameters,deps)!=(t["version"],t["unit"],
                     _json(t["parameters"]),_json(t["dependencies"]))):
                 raise ValueError("Saved series definition differs from generation configuration")
             digest=hashlib.sha256()
