@@ -1116,6 +1116,7 @@ def create_quote_dashboard(
 
     def indicator_children(overlay: ObservationOverlayData | None, rolling_seconds: int = DEFAULT_ROLLING_SECONDS) -> list[Any]:
         if (overlay is not None and stored_indicator_catalog is not None
+                and getattr(stored_indicator_catalog,"has_massive_inputs",False) is True
                 and stored_indicator_catalog.massive_inputs_for(overlay.symbol,overlay.session_date) is not None):
             from mb_market_data.indicator_view import mixed_indicator_children
             # Only quote-only auxiliaries come from the calculated snapshot.

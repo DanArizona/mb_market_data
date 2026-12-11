@@ -147,7 +147,7 @@ class TestMixedIndicatorSeries(unittest.TestCase):
                     plot=build_stored_indicator_figure(catalog,overlay,REGULAR_VOLUME_TARGET)
                     self.assertEqual(plot.data[0].y[-1],expected_point.result.value)
                 if cutoff>=at(9,35):
-                    chart=build_observation_overlay_figure(overlay,detailed_hover=True)
+                    chart=build_observation_overlay_figure(overlay,off_hours=False,detailed_hover=True,shift_hover=True)
                     bars=next(t for t in chart.data if t.name=="Volume")
                     self.assertEqual(tuple(bars.y),(1.000001,))
                     self.assertIn("Massive unadjusted REST",bars.hovertemplate)
