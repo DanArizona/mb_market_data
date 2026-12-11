@@ -313,7 +313,8 @@ class IndicatorSeriesWriter:
             if self.selected is not None:
                 expected &= self.selected
             if symbols!=expected:
-                raise ValueError("Membership event must retain every selected changed-symbol evaluation")
+                raise ValueError("Membership event must retain every changed-symbol evaluation" if self.selected is None
+                                 else "Membership event must retain every selected changed-symbol evaluation")
             self.tiers=next_tiers
             self.tracked.update(next_tiers)
             self.revision=revision.revision
@@ -325,7 +326,8 @@ class IndicatorSeriesWriter:
             if self.selected is not None:
                 expected &= self.selected
             if symbols!=expected:
-                raise ValueError("Quote event must retain every selected affected-symbol evaluation")
+                raise ValueError("Quote event must retain every affected-symbol evaluation" if self.selected is None
+                                 else "Quote event must retain every selected affected-symbol evaluation")
         seq=self.event_count+1
         event_row=(seq,event.event_id,evaluated,event.kind.value,identity.content_sha256)
         self.connection.execute("INSERT INTO events VALUES(?,?,?,?,?)",event_row)
