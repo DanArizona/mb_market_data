@@ -227,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
         timeline = reader.timeline()
         stored_catalog = None
         massive_view = None
-        if args.massive_rest_evidence is not None:
+        if getattr(args,"massive_rest_evidence",None) is not None:
             from inspect_incremental_quote_engine import read_finished_plan
             from persist_mixed_indicator_series import load_session
             from mb_market_data.history_stats import SessionSpec
@@ -544,7 +544,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Session date     : {reader.session_date.isoformat()}")
     if overlay_symbol is not None:
         print(f"OO symbol        : {overlay_symbol}")
-    if overlay_cache is not None:
+    if massive_view is not None:
+        print(f"OO candles       : Massive retained historical REST evidence ({len(massive_view.candles)} five-minute candles)")
+    elif overlay_cache is not None:
         print(f"OO cache         : {args.observation_overlay_cache}")
     elif historical_reader is not None:
         print(f"Historical evidence root: {historical_reader.root}")
