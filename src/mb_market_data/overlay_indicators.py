@@ -261,6 +261,9 @@ def build_volume_indicator_snapshot(
         overlay, cutoff,
     )
     cache = overlay.cache
+    from .indicator_inputs import HistoricalNormalizedCandleView
+    if isinstance(cache, HistoricalNormalizedCandleView):
+        raise ValueError("Normalized chart evidence requires its matched stored indicator generation")
     received = _utc(cache.acquired_at_utc) if cache else None
     source_id = (f"{cache.provider}:{cache.symbol}:{cache.session_date}:"
                  f"{cache.source_payload_sha256}" if cache else None)

@@ -248,7 +248,9 @@ def stored_definition_children(html,catalog,target,rolling_seconds):
     elif target not in catalog.targets:
         note = "No stored generation for this indicator. The calculated table remains available."
     elif target in (NORMALIZED_TARGET,RAW_TARGET) and catalog.rolling_seconds != rolling_seconds:
-        note = "The stored plot requires the stored rolling window. Changing the setting updates the calculated table, not the saved series."
+        note = ("The mixed-provider table and plot both require the stored rolling window; "
+                "other windows have not been generated." if getattr(catalog,"has_massive_inputs",False)
+                else "The stored plot requires the stored rolling window. Changing the setting updates the calculated table, not the saved series.")
     return html.Div([
         html.H3(LABELS[target],id="stored-indicator-definition-title"),
         html.P(equation,id="stored-indicator-equation",className="stored-indicator-equation"),

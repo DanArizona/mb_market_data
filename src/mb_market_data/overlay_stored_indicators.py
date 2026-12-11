@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
+from copy import deepcopy
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -149,9 +150,42 @@ class StoredIndicatorCatalog:
         self._attachments[kind] = attachment
         self._targets.update({t:attachment for t in targets})
 
+    def massive_inputs_for(self, symbol, session_date):
+        """Return matched mixed-provider identity only for its selected symbol/date."""
+        if session_date != self.day:
+            return None
+        for attached in self._attachments.values():
+            identity = attached.config["source_identity"].get("massive_inputs")
+            if identity is not None and identity.get("symbol") == symbol:
+                return deepcopy(identity)
+        return None
+
+    def require_massive_chart_input(self, snapshot):
+        """Bind chart evidence to BOTH complete stored generation identities."""
+        if set(self._attachments) != {"quote", "candle"}:
+            raise ValueError("Massive chart requires both mixed indicator databases")
+        for attached in self._attachments.values():
+            if attached.config.get("symbols") != [snapshot.symbol]:
+                raise ValueError("Massive chart and selected indicator symbols differ")
+        identity = self.massive_inputs_for(snapshot.symbol, snapshot.session_date)
+        expected = {"quote_provider":"Schwab", "candle_provider":snapshot.basis.provider,
+                    "volume_basis":snapshot.basis.volume_basis, "symbol":snapshot.symbol,
+                    "candle_source_id":snapshot.source_id,
+                    "candle_received_at_utc":snapshot.received_at_utc.isoformat()}
+        if identity is None or any(identity.get(k)!=v for k,v in expected.items()):
+            raise ValueError("Massive chart candle identity differs from stored indicators")
+        if set(self._targets) != set(INITIAL_TARGETS+VOLUME_TARGETS):
+            raise ValueError("Massive chart requires every stored indicator target")
+        return identity
+
     @property
     def targets(self):
         return tuple(t for t in TARGET_ORDER if t in self._targets)
+
+    @property
+    def has_massive_inputs(self):
+        return any(a.config["source_identity"].get("massive_inputs") is not None
+                   for a in self._attachments.values())
 
     @property
     def rolling_seconds(self):

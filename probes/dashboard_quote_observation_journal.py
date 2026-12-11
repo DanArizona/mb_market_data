@@ -124,6 +124,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--historical-evidence-root",type=Path,
         help="Read-only dated one-minute experiment bundles and shared Nasdaq archive; completed historical journals only")
+    parser.add_argument("--massive-rest-evidence",type=Path,
+        help="Qualified single-day Massive REST evidence matching both mixed historical series")
     parser.add_argument("--stored-indicator-series",type=Path,action="append",default=[],
         help="Explicit completed offline indicator database (repeat for quote and candle); Historical only")
     parser.add_argument("--enable-historical-date-selection",action="store_true",
@@ -186,6 +188,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             or args.enable_historical_acquisition or not (args.overlay_symbol or args.observation_overlay_cache)
             or args.host != "127.0.0.1"):
         parser.error("Completed stored indicator series require a read-only Historical Overlay on exact loopback")
+    if args.massive_rest_evidence is not None and (
+            not args.overlay_symbol or len(args.stored_indicator_series)!=2
+            or args.real_time_data_root is not None or args.observation_overlay_cache is not None
+            or args.historical_evidence_root is not None or args.enable_historical_date_selection
+            or args.enable_historical_acquisition or args.host!="127.0.0.1"):
+        parser.error("Massive REST chart requires an exact-symbol read-only Historical attachment and both stored indicator databases")
     if args.nasdaq_halts_json and not args.observation_overlay_cache:
         parser.error("--nasdaq-halts-json requires --observation-overlay-cache")
     if args.nasdaq_daily_events_json and not (
@@ -217,6 +225,24 @@ def main(argv: list[str] | None = None) -> int:
     try:
         reader = QuoteJournalReplayReader(args.database)
         timeline = reader.timeline()
+        stored_catalog = None
+        massive_view = None
+        if args.massive_rest_evidence is not None:
+            from inspect_incremental_quote_engine import read_finished_plan
+            from persist_mixed_indicator_series import load_session
+            from mb_market_data.history_stats import SessionSpec
+            from mb_market_data.indicator_inputs import HistoricalNormalizedCandleView
+            from mb_market_data.overlay_stored_indicators import StoredIndicatorCatalog
+            plan = args.database.resolve().parent.parent/"daily_session"/str(reader.session_date)/"plan.json"
+            day,journal,bounds,_ = read_finished_plan(plan)
+            if journal != args.database.resolve() or day != reader.session_date:
+                raise ValueError("Massive historical attachment requires the exact finished journal")
+            stored_catalog = StoredIndicatorCatalog(args.stored_indicator_series,journal=journal,
+                session_date=day,bounds=bounds)
+            snapshot = load_session(args.massive_rest_evidence,args.overlay_symbol.strip().upper(),
+                                    SessionSpec(day,*bounds))
+            stored_catalog.require_massive_chart_input(snapshot)
+            massive_view = HistoricalNormalizedCandleView(snapshot)
         overlay_cache = (
             load_observation_overlay_cache(args.observation_overlay_cache)
             if args.observation_overlay_cache is not None
@@ -283,9 +309,8 @@ def main(argv: list[str] | None = None) -> int:
                     historical_close_et=historical_close,historical_evidence_note=evidence.note,
                 )
             fixed_cache = (
-                overlay_cache
-                if overlay_cache is not None and overlay_cache.symbol == selected
-                else None
+                massive_view if massive_view is not None and massive_view.symbol == selected else
+                overlay_cache if overlay_cache is not None and overlay_cache.symbol == selected else None
             )
             live_cache = (
                 live_ohlcv_reader.latest(selected)
@@ -331,6 +356,7 @@ def main(argv: list[str] | None = None) -> int:
             indexed_symbol_projector_factory=selected_index,
             overlay_end_at_utc=(
                 historical_close if historical_reader is not None else
+                massive_view.request_end_et if massive_view is not None else
                 overlay_cache.request_end_et if overlay_cache is not None else None
             ),
         )
@@ -454,11 +480,11 @@ def main(argv: list[str] | None = None) -> int:
         info_reader=lambda:[("Overlay",viewer_rows),*polling_sections(args.database,reader.session_date)]
         indicator_bounds=load_indicator_session_bounds(args.database,reader.session_date)
         baseline_reader=load_indicator_history_reader(args.database,reader.session_date)
-        stored_catalog=None
         if getattr(args,"stored_indicator_series",None):
-            from mb_market_data.overlay_stored_indicators import StoredIndicatorCatalog
-            stored_catalog=StoredIndicatorCatalog(args.stored_indicator_series,journal=args.database,
-                session_date=reader.session_date,bounds=indicator_bounds)
+            if stored_catalog is None:
+                from mb_market_data.overlay_stored_indicators import StoredIndicatorCatalog
+                stored_catalog=StoredIndicatorCatalog(args.stored_indicator_series,journal=args.database,
+                    session_date=reader.session_date,bounds=indicator_bounds)
             for description in stored_catalog.descriptions:
                 print("Stored indicators: "+description,flush=True)
         health_reader=partial(read_health_status,
