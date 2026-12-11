@@ -129,9 +129,15 @@ class StoredIndicatorCatalog:
                 rolling_seconds=config["rolling_seconds"],
                 active_targets=tuple(t["definition_id"] for t in config["targets"]),
                 source_identity=identity,implementation_identity=config["implementation_identity"],
+                symbols=config.get("symbols"),
             )
             if config != expected:
                 raise ValueError("Unsupported stored quote configuration")
+        mixed = identity.get("massive_inputs")
+        for other in self._attachments.values():
+            prior = other.config["source_identity"].get("massive_inputs")
+            if (mixed is not None or prior is not None) and mixed != prior:
+                raise ValueError("Mixed-provider generations must use the same pinned Massive inputs")
         targets = tuple(t["definition_id"] for t in config["targets"])
         if not targets or len(set(targets)) != len(targets) or any(t not in allowed for t in targets):
             raise ValueError("Unsupported stored indicator targets")
@@ -156,6 +162,8 @@ class StoredIndicatorCatalog:
     def descriptions(self):
         return tuple(
             f"{kind} · {a.reader.path.name} · {a.generation[:12]} · {a.config['reference_policy']}"
+            + (" · Schwab quotes / Massive OHLCV and reference"
+               if a.config["source_identity"].get("massive_inputs") else "")
             for kind,a in sorted(self._attachments.items())
         )
 
