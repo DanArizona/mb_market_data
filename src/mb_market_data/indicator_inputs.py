@@ -12,6 +12,7 @@ from datetime import date, datetime, timezone
 import re
 
 from .observation_overlay import ET, OHLCV_INTERVAL, OverlayCandle
+from .reported_volume import publish_microshares
 
 
 def _utc(value: datetime) -> datetime:
@@ -64,6 +65,18 @@ class CandleInputBar:
     @property
     def end_et(self):
         return self.start_et + OHLCV_INTERVAL
+
+    @property
+    def available_at_utc(self):
+        return self.end_et.astimezone(timezone.utc)
+
+    @property
+    def volume(self):
+        """Checked numeric display projection; arithmetic uses volume_micros."""
+        result = publish_microshares(self.volume_micros)
+        if result is None:
+            raise ValueError("Candle volume exceeds display precision")
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,3 +138,58 @@ class CandleInputSnapshot:
     def source_id(self):
         return (f"{self.basis.provider}:{self.symbol}:{self.session_date}:"
                 f"{self.basis.volume_basis}:{self.source_payload_sha256}")
+
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalNormalizedCandleView:
+    """Read-only chart projection of retained normalized input, never a legacy cache.
+
+    Keeps actual receipt, source digest and integer microshares. The historical
+    cursor models completion, not original live receipt. No serialization into
+    the Schwab cache format and no use as a live acquisition input.
+    """
+    snapshot: CandleInputSnapshot
+
+    def __post_init__(self):
+        if not isinstance(self.snapshot, CandleInputSnapshot):
+            raise TypeError("Normalized snapshot required")
+        for bar in self.snapshot.candles:
+            if isinstance(bar, CandleInputBar):
+                bar.volume  # fail closed rather than round an unpublishable volume
+
+    @property
+    def symbol(self):
+        return self.snapshot.symbol
+
+    @property
+    def session_date(self):
+        return self.snapshot.session_date
+
+    @property
+    def provider(self):
+        return self.snapshot.basis.provider
+
+    @property
+    def source(self):
+        return self.snapshot.source_id
+
+    @property
+    def acquired_at_utc(self):
+        return self.snapshot.received_at_utc
+
+    @property
+    def request_start_et(self):
+        return self.snapshot.covered_start_utc.astimezone(ET)
+
+    @property
+    def request_end_et(self):
+        return self.snapshot.covered_end_utc.astimezone(ET)
+
+    @property
+    def candles(self):
+        return self.snapshot.candles
+
+    def visible_candles(self, replay_time_utc):
+        cutoff = _utc(replay_time_utc)
+        return tuple(b for b in self.candles if b.available_at_utc <= cutoff)

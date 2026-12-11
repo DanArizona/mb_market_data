@@ -1135,7 +1135,10 @@ def build_observation_overlay_figure(
         )
         figure.data[-1].xaxis = "x3"
         candle_source = "Schwab 5-minute price history; available at interval end"
-        if overlay.historical_evidence_note is not None and overlay.cache is not None:
+        if overlay.cache is not None and overlay.cache.provider == "Massive":
+            candle_source = ("Massive unadjusted REST minute aggregation; retrospective interval-end visibility; acquired "
+                             + overlay.cache.acquired_at_utc.astimezone(ET).strftime("%Y-%m-%d %H:%M:%S ET"))
+        elif overlay.historical_evidence_note is not None and overlay.cache is not None:
             if overlay.cache.source == HISTORICAL_MINUTE_SOURCE:
                 candle_source = "Retrospective Schwab one-minute aggregation"
             elif overlay.cache.source == HISTORICAL_REGULAR_SOURCE:

@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from mb_market_data.quote_journal_replay import (
@@ -38,6 +38,9 @@ from mb_market_data.quote_observation_store import (
 )
 from mb_market_data.overlay_halts import OverlayHaltInterval, merge_live_halt_intervals
 
+
+if TYPE_CHECKING:
+    from .indicator_inputs import CandleInputBar, HistoricalNormalizedCandleView
 
 ET = ZoneInfo("America/New_York")
 UTC = timezone.utc
@@ -307,8 +310,8 @@ class ObservationOverlayData:
     session_date: date
     symbol: str
     replay_time_utc: datetime
-    cache: ObservationOverlayOHLCVCache | None
-    candles: tuple[OverlayCandle, ...]
+    cache: ObservationOverlayOHLCVCache | HistoricalNormalizedCandleView | None
+    candles: tuple[OverlayCandle | CandleInputBar, ...]
     membership_transitions: tuple[OverlayMembershipTransition, ...]
     quote_points: tuple[OverlayQuotePoint, ...]
     halt_intervals: tuple[OverlayHaltInterval, ...] = ()
@@ -345,7 +348,7 @@ class ObservationOverlayProjector:
     def __init__(
         self,
         *,
-        cache: ObservationOverlayOHLCVCache | None,
+        cache: ObservationOverlayOHLCVCache | HistoricalNormalizedCandleView | None,
         symbol: str,
         session_date: date,
         halt_intervals: tuple[OverlayHaltInterval, ...] = (),
@@ -484,6 +487,8 @@ class ObservationOverlayProjector:
             raise ValueError("Live OHLCV contains an incomplete or future candle")
         previous = self.cache
         if previous is not None:
+            if not isinstance(previous, ObservationOverlayOHLCVCache):
+                raise ValueError("Historical normalized candle view cannot enter a live update")
             if cache.acquired_at_utc < previous.acquired_at_utc:
                 raise ValueError("Live OHLCV snapshot acquisition time regressed")
             if cache.acquired_at_utc == previous.acquired_at_utc:

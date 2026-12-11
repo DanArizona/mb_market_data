@@ -419,10 +419,10 @@ def _snapshot_text(snapshot, rows, *, live_mode):
     return "\n".join(lines)
 
 
-def _compact_summary(html, snapshot, *, live_mode, selectable=False):
+def _compact_summary(html, snapshot, *, live_mode, selectable=False, rows=None, clipboard_text=None, note=None):
     from dash import dcc
 
-    rows = _summary_rows(snapshot)
+    rows = _summary_rows(snapshot) if rows is None else rows
     if selectable:
         from .overlay_stored_indicator_view import ROW_TARGETS
 
@@ -468,14 +468,15 @@ def _compact_summary(html, snapshot, *, live_mode, selectable=False):
             html.Div([
                 html.Span("Copy snapshot"),
                 dcc.Clipboard(id="indicator-copy-snapshot",
-                              content=_snapshot_text(snapshot, rows, live_mode=live_mode),
+                              content=(_snapshot_text(snapshot, rows, live_mode=live_mode)
+                                       if clipboard_text is None else clipboard_text),
                               title="Copy this evaluated indicator snapshot as text",
                               className="indicator-copy-control"),
             ], className="indicator-copy-action"),
         ], className="indicator-summary-heading"),
         html.Div(table(rows[:8], "indicator-summary-table"), className="indicator-summary-scroll"),
-        html.P("Data time is completed-bar boundary or quote receipt. Exp. = experimental basis; "
-               "hover status for its reason.", className="indicator-summary-note"),
+        html.P(note or ("Data time is completed-bar boundary or quote receipt. Exp. = experimental basis; "
+               "hover status for its reason."), className="indicator-summary-note"),
         html.Details([
             html.Summary("Auxiliary quote-counter values (#1 raw, #3a, #4a)"),
             html.Div(table(rows[8:], "indicator-auxiliary-summary-table"),
@@ -657,4 +658,94 @@ def volume_indicator_children(
             html.Summary("Detailed calculations and source evidence"),
             html.Div(detail_children, className="indicator-full-details-body"),
         ], id="indicator-full-details", className="indicator-full-details"),
+    ]
+
+
+
+def mixed_indicator_children(html, overlay, quote_snapshot, catalog, *, rolling_seconds):
+    """One authoritative as-of publication for the table and stored plot.
+
+    #3a/#4a remain independent, explicitly auxiliary quote-only calculations.
+    The legacy Schwab candle calculation/details never supply mixed rows.
+    """
+    import json
+    from .overlay_stored_indicator_view import ROW_TARGETS
+    from .indicator_core import INDICATOR_DEFINITIONS
+    identity = catalog.massive_inputs_for(overlay.symbol, overlay.session_date)
+    if identity is None:
+        raise ValueError("No matching mixed indicator identity")
+    cursor = min(overlay.replay_time_utc, catalog.bounds[1])
+    rows, details, text = [], [], [
+        f"INDICATOR SNAPSHOT | {overlay.symbol} | {overlay.session_date} | Historical stored evidence",
+        f"Replay cursor ET: {_quote_receipt(overlay.replay_time_utc)}",
+        "Schwab quotes / Massive OHLCV and 30-session reference; retrospective completed-bar model.",
+        f"Candle source: {identity['candle_source_id']}",
+        f"Actual OHLCV receipt UTC: {identity['candle_received_at_utc']}",
+        f"History fingerprint: {identity['baseline']['source_fingerprint']}",
+        f"History prepared UTC: {identity['baseline']['prepared_at_utc']}",
+        f"Rolling window: selected {rolling_seconds}s; stored {catalog.rolling_seconds}s",
+        "ID | Indicator | Value | Status | Data boundary ET",
+    ]
+    for key,title,calculated,percent,multiple,experimental in _summary_rows(quote_snapshot):
+        if key in ("3a","4a"):
+            result = calculated
+        else:
+            target = ROW_TARGETS[key]
+            window = catalog.as_of(symbol=overlay.symbol,session_date=overlay.session_date,
+                                   target=target,at=cursor,rolling_seconds=rolling_seconds)
+            point = window.latest
+            if point is None:
+                definition = INDICATOR_DEFINITIONS[target]
+                result = IndicatorResult(target,definition.version,None,definition.unit,
+                         "unavailable",window.reason or "No stored publication at this cursor.",
+                         None,definition.dependencies)
+            else:
+                result = point.result
+                provenance = getattr(point,"provenance",None)
+                details.append(html.Details([
+                    html.Summary(f"#{key} {title} · {_result_value_text(result,percent=percent,multiple=multiple)}"),
+                    html.P(result.reason),
+                    html.P("Published ET: "+_quote_receipt(point.evaluated_at_utc)
+                           +" · Data through ET: "+_quote_receipt(result.through_utc)),
+                    html.P("Source publication: "+point.event_id),
+                    html.Pre(json.dumps(provenance,indent=2,ensure_ascii=False),
+                             style={"whiteSpace":"pre-wrap","overflowWrap":"anywhere"})
+                    if provenance is not None else None,
+                ],className="indicator-source-details"))
+        rows.append((key,title,result,percent,multiple,experimental))
+        status = STATUS_LABELS.get(result.status,result.status) if result else "Not ready"
+        text.append(f"{key} | {title} | {_result_value_text(result,percent=percent,multiple=multiple)} | "
+                    f"{status} | {_quote_receipt(result.through_utc if result else None)}")
+        if result is not None:
+            text.append("  "+result.reason)
+    baseline=identity["baseline"]
+    return [
+        html.Div([html.Div([html.H2(f"Indicators · {overlay.symbol}",id="indicator-title"),
+                           html.P("Schwab quotes · Massive OHLCV and historical reference")]),
+                  html.Span("Historical · stored publications",id="indicator-mode",className="indicator-mode")],
+                 className="indicator-heading"),
+        html.P("Evaluated "+_time_text(overlay.replay_time_utc),id="indicator-evaluated-at",
+               className="indicator-evaluation"),
+        _compact_summary(html,quote_snapshot,live_mode=False,selectable=True,rows=tuple(rows),
+                         clipboard_text="\n".join(text),
+                         note="Primary indicators and #1 raw use the same stored series as the plots. "
+                              "#3a/#4a are independent Schwab quote calculations. "
+                              "Data time is completed-bar boundary or quote receipt."),
+        html.Details([html.Summary("Detailed calculations and source evidence"),
+            html.P("Retrospective evidence, not reconstructed original live availability. "
+                   "No Schwab candle fallback for these stored indicators."),
+            html.Dl([html.Div([html.Dt(label),html.Dd(value)]) for label,value in (
+                ("OHLCV source",identity["candle_source_id"]),
+                ("Actual OHLCV receipt UTC",identity["candle_received_at_utc"]),
+                ("Historical provider",baseline["provider"]),
+                ("Historical reference fingerprint",baseline["source_fingerprint"]),
+                ("Historical reference prepared UTC",baseline["prepared_at_utc"]),
+                ("Historical full-day median shares",
+                 _value_text(baseline["points"][-1]["median_volume"]) if
+                 catalog.bounds[1].astimezone(ET).strftime("%H:%M")=="16:00" else "Unavailable on shortened target"),
+                ("Stored rolling window",f"{catalog.rolling_seconds} seconds"),
+            )],className="indicator-inputs"),
+            *details,
+            *_quote_counter_children(html,quote_snapshot),
+        ],id="indicator-full-details",className="indicator-full-details"),
     ]

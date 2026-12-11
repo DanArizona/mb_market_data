@@ -7,6 +7,7 @@ import re
 import secrets
 import sqlite3
 import time as perf_timer
+from dataclasses import replace
 from datetime import date, datetime, time, timezone
 from pathlib import Path
 from threading import Timer
@@ -750,6 +751,8 @@ def _membership_panel(
 def _overlay_description(
     overlay: ObservationOverlayData, *, live_mode: bool = False
 ) -> str:
+    if overlay.cache is not None and overlay.cache.provider == "Massive":
+        return "Historical · Massive unadjusted minute OHLCV aggregated to five minutes; Schwab quotes and membership. Bars visible at interval completion."
     if overlay.historical_evidence_note is not None:
         phase = (" Completed-session retrospective halt reconstruction."
                  if overlay.historical_halt_intervals is not None
@@ -1112,6 +1115,21 @@ def create_quote_dashboard(
     with_indicator_plot = replay.observation_overlay is not None or stored_indicator_catalog is not None
 
     def indicator_children(overlay: ObservationOverlayData | None, rolling_seconds: int = DEFAULT_ROLLING_SECONDS) -> list[Any]:
+        if (overlay is not None and stored_indicator_catalog is not None
+                and getattr(stored_indicator_catalog,"has_massive_inputs",False) is True
+                and stored_indicator_catalog.massive_inputs_for(overlay.symbol,overlay.session_date) is not None):
+            from mb_market_data.indicator_view import mixed_indicator_children
+            # Only quote-only auxiliaries come from the calculated snapshot.
+            quote_snapshot=build_volume_indicator_snapshot(
+                replace(overlay,cache=None,candles=()),
+                session_open=indicator_open,session_close=indicator_close,
+                rolling_seconds=rolling_seconds)
+            try:
+                return mixed_indicator_children(html,overlay,quote_snapshot,stored_indicator_catalog,
+                                                rolling_seconds=rolling_seconds)
+            except (OSError,ValueError,sqlite3.DatabaseError) as error:
+                return [html.H2("Indicators · "+overlay.symbol),
+                        html.P("Stored indicator evidence unavailable: "+str(error),id="stored-indicator-context")]
         baseline = None
         baseline_error = None
         if overlay is not None and indicator_baseline_lookup is not None:
