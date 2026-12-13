@@ -239,12 +239,13 @@ def fetch_seconds(path,key):
     return fetch_once(path,key,max_body=MAX_BODY)
 
 
-def run(root, plan, reference, key, *, clock=now, transport=fetch_seconds):
+def run(root, plan, reference, key, *, clock=now, transport=fetch_seconds,
+        day=DAY, symbol=SYMBOL):
     _validate_api_key(key)
     root = Path(root)
     root.mkdir(parents=True,exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix=f"{DAY}-{SYMBOL}-",dir=root))
-    report = dict(result="BLOCKED",symbol=SYMBOL,session_date=str(DAY),
+    folder = Path(tempfile.mkdtemp(prefix=f"{day}-{symbol}-",dir=root))
+    report = dict(result="BLOCKED",symbol=symbol,session_date=str(day),
                   application_requests=0,production_changes=False,
                   availability_policy="retrospective_actual_receipt_not_live",
                   evidence_folder=str(folder.resolve()))
@@ -278,7 +279,7 @@ def run(root, plan, reference, key, *, clock=now, transport=fetch_seconds):
         stage = "second_validation"
         require(sent<=received and received.timestamp()*1000>=plan["end_ms_exclusive"],
                 "Invalid retrospective receipt")
-        seconds = parse_rest(raw,plan["start_ms"],plan["end_ms_exclusive"],SECOND)
+        seconds = parse_rest(raw,plan["start_ms"],plan["end_ms_exclusive"],SECOND,symbol=symbol)
         stage = "rollup_comparison"
         derived = rollup(seconds)
         _write(folder,"derived-minute.json",_json(bar_rows(derived)))
