@@ -85,13 +85,13 @@ def decode(raw):
     return json.loads(raw, parse_float=Decimal, parse_constant=bad_constant)
 
 
-def parse_rest(raw, start, end, step, *, limit=LIMIT):
+def parse_rest(raw, start, end, step, *, limit=LIMIT, symbol=SYMBOL):
     """A matching non-paginated response; sparse intervals are retained as gaps."""
     require(type(start) is int and type(end) is int and step in (SECOND,MINUTE)
             and start < end and start % step == end % step == 0
             and (end-start)//step < limit, "Invalid or insufficiently bounded range")
     p = decode(raw)
-    require(isinstance(p,dict) and p.get("ticker")==SYMBOL
+    require(isinstance(p,dict) and p.get("ticker")==symbol
             and p.get("status")=="OK" and p.get("adjusted") is False
             and not p.get("next_url"), "Wrong, adjusted, incomplete or paginated response")
     rows = p.get("results", [])
