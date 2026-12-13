@@ -161,7 +161,14 @@ def run_batch(root, plans, refs, key, *, runner=p.run, pause=time.sleep):
             diagnostic=diagnostics(seconds,refs[s])
             p._write(folder,"diagnostic.json",p._json(diagnostic))
             summary["data_disposition"]="NO_DATA_BOTH" if diagnostic["empty_both"] else result["result"]
-            summary["diagnostics"]=diagnostic
+            # Detailed mismatches remain in the per-symbol evidence folder;
+            # keep the console suitable for reviewing all six symbols.
+            summary["fields"]={name:{k:v for k,v in field.items() if k!="mismatch_samples"}
+                               for name,field in summary["fields"].items()}
+            summary["diagnostics"]={k:diagnostic[k] for k in
+                                    ("matched_minute_diagnostics","groups","empty_both")}
+            summary["derived_only_minute_count"]=len(diagnostic["derived_only_minutes"])
+            summary["reference_only_minute_count"]=len(diagnostic["reference_only_minutes"])
         results.append(summary)
         if result["result"] not in ("PASS","REVIEW"):
             break  # no automatic retry or continuation after invalid/failed acquisition
