@@ -18,7 +18,8 @@ plan_path=Path(sys.argv[2]);plan=dh.read(plan_path);root=Path(plan['state_root']
 class Alarm:
     def start(self):pass
     def close(self):pass
-    def publish(self,value):
+    def publish(self,value,*,quiet=None):
+        assert quiet is False  # No current session-scoped control in this fixture.
         if 'monitor:STOPPED' in value['urgent']:
             atomic_json(root/'alert-observed.json',value)
             (root/'stop.request').write_text('offline fixture complete')
