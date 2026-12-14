@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 from . import acquisition_health as health
 from .polling_alarm import DesktopAlarm, alarm_payload
+from .polling_quiet import NAME as ALERT_CONTROL_FILE, read_control
 from .polling_monitor_supervisor import MonitorWatchdog, stop_monitor_child
 from .daily_worker_liveness import OwnerHeartbeatGuard
 
@@ -166,13 +167,15 @@ def supervise(plan,plan_path,owner_pid):
                     urgent={'monitor:'+state['state']:state['detail']} if state['state'] in {'STOPPED','OVERDUE'} else {}
                     value={'urgent':urgent,'notices':{},'text':state['detail'],'channel_states':{},
                            'observed_at_utc':now().isoformat(),'status_path':str(root/'STATUS.txt')}
-                value['status_path']=str(root/'STATUS.txt');desktop.publish(value)
+                value['status_path']=str(root/'STATUS.txt')
+                control=read_control(directory/ALERT_CONTROL_FILE,plan.get('session_date'),at=now())
+                desktop.publish(value,quiet=control['active'])
                 signature=json.dumps(value['urgent'],sort_keys=True)
                 if signature!=last:
                     with (directory/'alerts.jsonl').open('a',encoding='utf-8') as stream:
                         stream.write(json.dumps({'at':now().isoformat(),'urgent':value['urgent']})+'\n')
                     last=signature
-                try:health.atomic_json(directory/'supervisor.json',dict(state,at=now().isoformat(),pid=os.getpid(),owner_pid=owner_pid,urgent=value['urgent']))
+                try:health.atomic_json(directory/'supervisor.json',dict(state,at=now().isoformat(),pid=os.getpid(),owner_pid=owner_pid,urgent=value['urgent'],alert_control=control))
                 except OSError:pass
                 time.sleep(.5)
         finally:
