@@ -58,7 +58,7 @@ class ProcessBackedGuardTests(unittest.TestCase):
         for change,reason in ((dict(pid=124),"owner_replaced"),(dict(active=False),"owner_inactive")):
             with self.subTest(reason=reason):
                 self.guard.reason=None
-                self.receipt=dict(pid=123,active=True,at=self.origin.isoformat(),**{})
+                self.receipt=dict(pid=123,active=True,at=self.origin.isoformat())
                 self.receipt.update(change)
                 self.assertFalse(self.guard.available())
                 self.assertEqual(self.guard.reason,reason)
@@ -117,10 +117,10 @@ class ProcessBackedGuardTests(unittest.TestCase):
 def synthetic_owner(root):
     # Child redirects both streams, so parent exit does not keep the invoking
     # test's captured pipes open. Child has its own bounded exit deadline.
-    with (root/"child-output.txt").open("w") as out:
-        child=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),
-                                "--synthetic-child",str(root),str(os.getpid())],
-                               stdin=subprocess.DEVNULL,stdout=out,stderr=out,close_fds=True)
+    child=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),
+                            "--synthetic-child",str(root),str(os.getpid())],
+                           stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL,close_fds=True)
     deadline=time.monotonic()+5
     while not (root/"child-ready").exists() and time.monotonic()<deadline:
         if child.poll() is not None:
