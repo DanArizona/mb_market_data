@@ -1,4 +1,5 @@
 """Deterministic offline facsimile tests; no actual providers or journals."""
+from contextlib import closing
 from datetime import datetime,timezone
 from decimal import Decimal as D
 import json
@@ -109,7 +110,7 @@ class FacsimileTests(unittest.TestCase):
     def test_read_only_outcomes_and_actual_bounds(self):
         with tempfile.TemporaryDirectory() as tmp:
             journal=Path(tmp)/"test.sqlite3"
-            with sqlite3.connect(journal) as db:
+            with closing(sqlite3.connect(journal)) as db, db:
                 db.executescript("""
                     CREATE TABLE quote_acquisition(acquisition_id TEXT,channel TEXT,
                     channel_revision INTEGER,scheduled_at_utc TEXT,completed_at_utc TEXT,
