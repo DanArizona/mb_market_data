@@ -307,7 +307,9 @@ def main(argv=None):
         journal,jproof=journals[day]
         rows=observations(journal,day,s,plan["start_ms"],plan["end_ms_exclusive"])
         contexts[s]=(seconds,reference,rows)
-        inputs[s]=dict(session_date=str(day),massive=proof,schwab=jproof,inventory=inventory(rows))
+        selected_bytes=json.dumps(rows,default=str,sort_keys=True,allow_nan=False).encode("utf-8")
+        inputs[s]=dict(session_date=str(day),massive=proof,schwab=jproof,inventory=inventory(rows),
+                       selected_observations_sha256=p._sha(selected_bytes))
     report=dict(result="PLAN_ONLY",provider_requests=0,production_changes=False,
                 timing_policy="modeled interval end plus delay, actual acquisition completion sampling",
                 volume_policy="reported regular-session volume only; compare within-channel deltas",
