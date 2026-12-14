@@ -80,6 +80,7 @@ class AlarmPolicy:
         self.silenced_until = 0.0
         self.next_sound = 0.0
         self.visible = False
+        self.quiet = False
         self.sound_count = 0
         self.dismissed_notices = frozenset()
         self.unacknowledged = {}
@@ -97,6 +98,13 @@ class AlarmPolicy:
             self.silenced_until = 0.0
         self.current = payload
 
+    def set_quiet(self, enabled: bool, now: float) -> None:
+        # Presentation only: retain urgent keys, notices and acknowledgment state.
+        if self.quiet and not enabled and self.current["urgent"]:
+            self.silenced_until = 0.0
+            self.next_sound = now
+        self.quiet = enabled
+
     def silence(self, now: float) -> None:
         if self.current["urgent"]:
             self.silenced_until = now + self.silence_seconds
@@ -110,7 +118,7 @@ class AlarmPolicy:
         return True
 
     def sound_due(self, now: float) -> bool:
-        if not self.current["urgent"] or now < self.silenced_until or now < self.next_sound:
+        if self.quiet or not self.current["urgent"] or now < self.silenced_until or now < self.next_sound:
             return False
         self.next_sound = now + self.repeat_seconds
         self.sound_count += 1
@@ -118,7 +126,8 @@ class AlarmPolicy:
 
     def view(self, now: float) -> dict:
         value = dict(self.current)
-        value.update(visible=self.visible, urgent_active=bool(value["urgent"]),
+        value.update(visible=self.visible and not self.quiet, quiet=self.quiet,
+                     urgent_active=bool(value["urgent"]),
                      silence_remaining=max(0, int(self.silenced_until - now + 0.999)),
                      sound_count=self.sound_count)
         if not value["urgent"] and self.unacknowledged:
@@ -163,9 +172,12 @@ class DesktopAlarm:
         self.acknowledge = acknowledge
         self.threads = []
 
-    def publish(self, payload: dict) -> None:
+    def publish(self, payload: dict, *, quiet: bool | None = None) -> None:
         with self.lock:
-            self.policy.update(payload, time.monotonic())
+            instant = time.monotonic()
+            self.policy.update(payload, instant)
+            if quiet is not None:
+                self.policy.set_quiet(quiet, instant)
 
     def view(self) -> dict:
         with self.lock:
@@ -318,8 +330,9 @@ class DesktopAlarm:
                     body.config(state="disabled")
                     signature = new_signature
                 if view["sound_count"] != last_sound:
-                    root.deiconify()
-                    root.lift()
+                    if view["visible"]:
+                        root.deiconify()
+                        root.lift()
                     last_sound = view["sound_count"]
                 root.after(200, refresh)
             root.after(0, refresh)
