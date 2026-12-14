@@ -115,7 +115,7 @@ def current_session_directory(data_root, *, at):
     root = Path(data_root).expanduser().resolve()
     state = root/"output"/"daily_session"/str(day)
     plan = read_json(state/"plan.json")
-    if (plan.get("contract") != "one-unlock-daily-flow-v1"
+    if (not isinstance(plan, dict) or plan.get("contract") != "one-unlock-daily-flow-v1"
             or plan.get("session_date") != str(day)
             or Path(plan["data_root"]).resolve() != root
             or Path(plan["state_root"]).resolve() != state
@@ -132,6 +132,8 @@ def status(directory, day, *, at):
     try:
         supervisor = read_json(directory/"supervisor.json")
         ready = read_json(directory/"ready.json")
+        if not isinstance(supervisor, dict) or not isinstance(ready, dict):
+            raise ValueError("Invalid monitor acknowledgment")
         age = (at - parse_time(supervisor["at"])).total_seconds()
         mode = supervisor.get("alert_control")
         if (0 <= age <= 5 and supervisor["pid"] == ready["pid"]
