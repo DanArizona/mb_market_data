@@ -144,6 +144,7 @@ def spawn_monitor(plan_path, *, owner_pid):
 def supervise(plan,plan_path,owner_pid):
     root=Path(plan['state_root']);directory=root/'health';directory.mkdir(exist_ok=True)
     token=uuid4().hex;child=None;desktop=None
+    quiet=plan.get('quiet') is True
     with health.operation_lock('three-health:'+str(Path(plan['journal']).resolve()).casefold()):
         try:
             desktop=DesktopAlarm();desktop.start()
@@ -166,13 +167,14 @@ def supervise(plan,plan_path,owner_pid):
                     urgent={'monitor:'+state['state']:state['detail']} if state['state'] in {'STOPPED','OVERDUE'} else {}
                     value={'urgent':urgent,'notices':{},'text':state['detail'],'channel_states':{},
                            'observed_at_utc':now().isoformat(),'status_path':str(root/'STATUS.txt')}
-                value['status_path']=str(root/'STATUS.txt');desktop.publish(value)
+                value['status_path']=str(root/'STATUS.txt')
+                if not quiet:desktop.publish(value)  # Only presentation is suppressed.
                 signature=json.dumps(value['urgent'],sort_keys=True)
                 if signature!=last:
                     with (directory/'alerts.jsonl').open('a',encoding='utf-8') as stream:
                         stream.write(json.dumps({'at':now().isoformat(),'urgent':value['urgent']})+'\n')
                     last=signature
-                try:health.atomic_json(directory/'supervisor.json',dict(state,at=now().isoformat(),pid=os.getpid(),owner_pid=owner_pid,urgent=value['urgent']))
+                try:health.atomic_json(directory/'supervisor.json',dict(state,at=now().isoformat(),pid=os.getpid(),owner_pid=owner_pid,urgent=value['urgent'],quiet=quiet))
                 except OSError:pass
                 time.sleep(.5)
         finally:

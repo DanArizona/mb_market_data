@@ -328,6 +328,7 @@ def readable_status(value):
     if value.get('hot_activated'):
         lines.append('Hot seed publication: '+str(value.get('hot_status','PENDING')))
         lines.append('Independent desktop monitor: '+str(value.get('monitor_status','STARTING')))
+        if value.get('quiet') is True:lines.append('Polling alerts: QUIET (windows and audio suppressed; health monitoring active)')
     for name in (('uni','focus','hot') if value.get('hot_activated') else ('uni','focus')):
         h=health.get('channels',{}).get(name,{})
         # Full canonical health stays in status.json; summary uses existing fields.
@@ -426,6 +427,7 @@ def run_controller(plan,password,*,resume=False):
     channels=tuple(plan.get('channels',('uni','focus')))
     channel_generations={c:0 for c in channels}
     value['hot_activated']=plan.get('hot_activated',False)
+    value['quiet']=plan.get('quiet') is True
     monitor=None
     post_started=False;selection_finished=False;stop_collection=False
     roster, history = None, None
@@ -901,6 +903,7 @@ def main(argv=None):
     for name in ('plan','start'):
         p=sub.add_parser(name);p.add_argument('--opening-proposal',type=Path,required=True)
         p.add_argument('--market-data-root',type=Path,required=True);p.add_argument('--ecfg',type=Path,required=True)
+        p.add_argument('--quiet',action='store_true',help='Suppress polling alert windows and sound for this session; health monitoring and logging continue')
         p.add_argument('--allow-carried-roster',action='store_true')
         p.add_argument('--late-selection-at',type=datetime.fromisoformat,
             help='EXPERIMENTAL explicit partial-session selection timestamp (with UTC offset); preserves missing opening slots')
@@ -931,6 +934,7 @@ def main(argv=None):
         return 0
     plan=make_plan(args.opening_proposal,args.market_data_root,args.ecfg,allow_carried=args.allow_carried_roster)
     if args.hot_symbols:plan=configure_hot(plan,args.hot_symbols)
+    if args.quiet:plan['quiet']=True
     if args.membership_controls or args.nasdaq_halts:
         from .daily_membership import configure as configure_membership
         plan=configure_membership(plan,nasdaq=args.nasdaq_halts)
