@@ -255,11 +255,19 @@ class OwnedWorkerTests(unittest.TestCase):
         code,text,receipt,count=self.launch('read-glitch','focus')
         self.assertEqual(code,0,text);self.assertEqual(count,2)
         self.assertEqual(receipt['heartbeat_read_errors'],4);self.assertEqual(receipt['reason'],'schedule_complete')
-    def test_actual_child_expired_owner_stops_with_nonzero_code_and_specific_receipt(self):
+    def test_actual_child_stale_heartbeat_uses_platform_ownership_policy(self):
         code,text,receipt,count=self.launch('expired')
-        self.assertEqual(code,3,text);self.assertEqual(count,1)
-        self.assertEqual(receipt['reason'],'owner_heartbeat_expired')
-        self.assertIn('Stopped by daily control: owner_heartbeat_expired',text)
+        if os.name=='nt':
+            # The actual fixture parent remains alive; its synthetic heartbeat
+            # stops advancing. Both real scheduled acquisitions must commit.
+            self.assertEqual(code,0,text);self.assertEqual(count,2)
+            self.assertEqual(receipt['reason'],'schedule_complete')
+            self.assertTrue(receipt['scheduled_completion'])
+            self.assertIn('heartbeat_stale_continuing',text)
+        else:
+            self.assertEqual(code,3,text);self.assertEqual(count,1)
+            self.assertEqual(receipt['reason'],'owner_heartbeat_expired')
+            self.assertIn('Stopped by daily control: owner_heartbeat_expired',text)
         self.assertNotIn('Stopped by user',text)
     def test_actual_child_replaced_owner_stops_before_next_acquisition(self):
         code,text,receipt,count=self.launch('replaced')
