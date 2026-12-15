@@ -28,7 +28,7 @@ import warnings
 from .daily_flow import (ET, make_plan, validate_start, ensure_opening, acquire_selection,
                          publish_selection, build_next_opening, read_revision, configure_late_start, selection_effective_at)
 from .acquisition_health import HealthConfig, inspect_health, operation_lock, atomic_json, atomic_text
-from .daily_worker_liveness import OwnerHeartbeatGuard, WorkerControl
+from .daily_worker_liveness import OwnerHeartbeatGuard, WorkerControl, controller_process
 from .daily_authorization import AuthorizationFailure, failure_report, format_report, prepare_client
 from .daily_hot_seed import configure as configure_hot, validate_seeds, publish_seeds, seed_is_published
 from .daily_attended_auth import attended_prepare
@@ -190,10 +190,17 @@ def channel_lock(key, stop_requested):
 def run_worker(plan,password,channel,generation,owner_pid=None):
     root=Path(plan['state_root'])
     owner_pid=owner_pid if owner_pid is not None else read_json(root/'owner.json')['pid']
+    with controller_process(owner_pid) as process:
+        return _run_quote_worker(plan,password,channel,generation,owner_pid,process)
+
+
+def _run_quote_worker(plan,password,channel,generation,owner_pid,process):
+    root=Path(plan['state_root'])
     control=WorkerControl(root, owner_pid=owner_pid, channel=channel,
-        generation=generation, reader=read_json, clock=now)
-    # The persistent guard retains only the remaining ORIGINAL heartbeat age.
-    # It does not add another 30 seconds each time the file becomes unreadable.
+        generation=generation, reader=read_json, clock=now,
+        process_check=process.check if process is not None else None)
+    # Only quote collectors may continue on a valid stale receipt, and only
+    # with the original local Windows controller process verified alive.
     completion={};code=2;error_type=None
     probe=load_probe()
     argv=worker_argv(plan,channel,generation)
