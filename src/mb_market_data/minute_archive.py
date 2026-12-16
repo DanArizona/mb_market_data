@@ -150,7 +150,7 @@ def _receipt(day: date, stats: dict, transfer: Transfer | None = None) -> dict:
     return receipt
 
 
-def _verify(folder: Path, day: date) -> dict:
+def _verify(folder: Path, day: date, *, full: bool = True) -> dict:
     _plain(folder)
     receipt = folder / "receipt.json"
     _plain(receipt)
@@ -160,14 +160,28 @@ def _verify(folder: Path, day: date) -> dict:
     if not isinstance(saved, dict) or not isinstance(saved.get("imported_at_utc"), str):
         raise ValueError(f"{day} malformed receipt")
     stamp = datetime.fromisoformat(saved.pop("imported_at_utc"))
+    counts = ("bytes", "rows", "tickers", "overnight_rows")
+    if (any(type(saved.get(k)) is not int for k in counts)
+            or saved["bytes"] <= 0 or not 0 < saved["tickers"] <= saved["rows"]
+            or not 0 <= saved["overnight_rows"] <= saved["rows"]
+            or (day < OVERNIGHT_START and saved["overnight_rows"] != 0)):
+        raise ValueError(f"{day} invalid receipt counts")
     transfer = None
     if saved.get("origin") == "massive-s3":
         fields = ("requested_at_utc", "provider_received_at_utc")
         if not all(isinstance(saved.get(k), str) for k in fields):
             raise ValueError(f"{day} missing S3 transfer times")
         transfer = Transfer(*(datetime.fromisoformat(saved[k]) for k in fields))
-    stats = inspect_file(folder / f"{day}.csv.gz", day, PILOTS.get(day, saved.get("sha256")))
-    if stamp.utcoffset() != timedelta(0) or saved != _receipt(day, stats, transfer):
+    path = folder / f"{day}.csv.gz"
+    expected = PILOTS.get(day, saved.get("sha256"))
+    if full:
+        stats = inspect_file(path, day, expected)
+    else:
+        stats = dict(sha256=_check_digest(path, expected), bytes=path.stat().st_size,
+                     rows=saved["rows"], tickers=saved["tickers"],
+                     overnight_rows=saved["overnight_rows"])
+    if (stamp.utcoffset() != timedelta(0) or saved.get("adjusted") is not False
+            or saved != _receipt(day, stats, transfer)):
         raise ValueError(f"{day} receipt differs from verified file or source identity")
     return stats
 
@@ -213,8 +227,13 @@ def _store(stream: BinaryIO, dest: Path, day: date, size: int, digest: str, *,
             shutil.rmtree(stage)
 
 
-def verified_dates(archive: Path, days: Iterable[date]) -> dict[date, dict]:
-    """Validate the selected paths and all existing bundles before any import."""
+def verified_dates(archive: Path, days: Iterable[date], *, full: bool = True) -> dict[date, dict]:
+    """Verify the selected bundles. By default scan every compressed CSV.
+
+    For resuming, full=False still hashes the original compressed bytes and
+    checks receipt identity and size. It trusts plausible recorded row and
+    ticker counts instead of independently recomputing them.
+    """
     _plain(archive)
     if archive.exists() and not archive.is_dir():
         raise ValueError("Archive root must be a directory")
@@ -231,7 +250,7 @@ def verified_dates(archive: Path, days: Iterable[date]) -> dict[date, dict]:
                     raise ValueError(f"Expected an archive directory at {current}")
                 checked.add(current)
         if folder.exists():
-            verified[day] = _verify(folder, day)
+            verified[day] = _verify(folder, day, full=full)
     return verified
 
 

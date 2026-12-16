@@ -92,4 +92,5 @@ rerun skips all verified bundles and requests only remaining dates.
 An interruption can leave a hidden staging directory outside the inventory.
 Never delete or overwrite an archived original to resolve a discrepancy.
 After all five are verified, even a repeat with `--fetch` has no reason
-to unlock the file or contact Massive. Bulk acquisition is outside this trial.
+to unlock the file or contact Massive. For the separate bulk command and the recorded operator results, see
+[Resumable minute backfill](Massive_Minute_Backfill_2026-12-16.md).

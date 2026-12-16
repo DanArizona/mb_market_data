@@ -91,8 +91,9 @@ separate checks. A sparse interval remains unknown.
 The [one-file S3 comparison](Massive_Minute_S3_2026-12-16.md) matched the
 retained December 9 pilot. The [three-date trial](Massive_Minute_Batch_2026-12-16.md)
 adds a separate opt-in acquisition command. This offline verifier can read
-both the original local receipts and new S3 receipts. A larger run will
-need an incremental inventory to avoid rescanning the archive per new date.
+both the original local receipts and new S3 receipts. The [resumable backfill](Massive_Minute_Backfill_2026-12-16.md)
+checks existing compressed digests once per invocation and scans the rows
+of each new date before publication.
 
 Provider references
 
