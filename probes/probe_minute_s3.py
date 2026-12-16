@@ -73,18 +73,23 @@ def unlock(path: Path, *, reader=None):
     return values[ACCESS], values[SECRET]
 
 
-def sign(access: str, secret: str, now: datetime) -> dict[str, str]:
+def object_path(day: date) -> str:
+    if type(day) is not date:
+        raise Review("Expected a minute archive trade date.")
+    return "/flatfiles/" + archive.object_key(day)
+
+
+def sign(access: str, secret: str, now: datetime, *, day: date = DAY) -> dict[str, str]:
     """AWS SigV4 for this exact queryless S3 GET with an empty payload."""
     if now.utcoffset() is None:
         raise Review("UTC-aware signing time required.")
     stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
-    day = stamp[:8]
-    scope = f"{day}/us-east-1/s3/aws4_request"
+    scope = f"{stamp[:8]}/us-east-1/s3/aws4_request"
     empty = hashlib.sha256(b"").hexdigest()
     headers = {"host": HOST, "x-amz-content-sha256": empty, "x-amz-date": stamp}
     names = ";".join(headers)
     canonical = "".join(f"{name}:{value}\n" for name, value in headers.items())
-    request = f"GET\n{PATH}\n\n{canonical}\n{names}\n{empty}"
+    request = f"GET\n{object_path(day)}\n\n{canonical}\n{names}\n{empty}"
     request_hash = hashlib.sha256(request.encode("ascii")).hexdigest()
     to_sign = f"AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{request_hash}"
     key = ("AWS4" + secret).encode("ascii")
@@ -98,7 +103,7 @@ def sign(access: str, secret: str, now: datetime) -> dict[str, str]:
     return headers
 
 
-def read_object(response):
+def read_object(response, *, sink=None):
     """Digest the compressed entity exactly as received. No decompression."""
     if response.status != 200:
         raise Review(f"HTTP {int(response.status)}. No retry or redirect followed.")
@@ -115,21 +120,23 @@ def read_object(response):
             break
         total += len(data)
         if total > LIMIT:
-            raise Review("Object exceeded the 64 MiB comparison limit.")
+            raise Review("Object exceeded the 64 MiB transfer limit.")
+        if sink is not None and sink.write(data) != len(data):
+            raise Review("Incomplete write of the compressed response.")
         digest.update(data)
     if not total or (size is not None and total != size):
         raise Review("Empty or incomplete response.")
     return total, digest.hexdigest()
 
 
-def fetch_once(access: str, secret: str):
+def fetch_once(access: str, secret: str, *, day: date = DAY, sink=None):
     conn = http.client.HTTPSConnection(HOST, timeout=TIMEOUT)
     try:
         conn.set_debuglevel(0)
-        headers = sign(access, secret, datetime.now(UTC))
-        conn.request("GET", PATH, headers=headers)
+        headers = sign(access, secret, datetime.now(UTC), day=day)
+        conn.request("GET", object_path(day), headers=headers)
         with conn.getresponse() as response:
-            return read_object(response)
+            return read_object(response, sink=sink)
     finally:
         conn.close()
 

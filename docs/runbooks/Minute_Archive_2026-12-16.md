@@ -88,10 +88,11 @@ file integrity and structure only. Numeric normalization, duplicate detection,
 symbol coverage, provider revisions and point-in-time eligibility require
 separate checks. A sparse interval remains unknown.
 
-The next acquisition test is one remote object checked against a retained
-pilot. Use Massive's separate S3-compatible flat-file access. A successful
-REST call does not establish flat-file access. A bulk run will need an
-incremental inventory to avoid rescanning the full archive per new date.
+The [one-file S3 comparison](Massive_Minute_S3_2026-12-16.md) matched the
+retained December 9 pilot. The [three-date trial](Massive_Minute_Batch_2026-12-16.md)
+adds a separate opt-in acquisition command. This offline verifier can read
+both the original local receipts and new S3 receipts. A larger run will
+need an incremental inventory to avoid rescanning the archive per new date.
 
 Provider references
 

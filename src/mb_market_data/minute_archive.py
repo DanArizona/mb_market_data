@@ -5,6 +5,7 @@ checking the receipt and its compressed file. No network or credential path.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 import csv
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -15,6 +16,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from typing import BinaryIO
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
@@ -122,11 +124,30 @@ def inspect_file(path: Path, day: date, expected_sha: str | None) -> dict:
                 tickers=len(tickers), overnight_rows=overnight)
 
 
-def _receipt(day: date, stats: dict) -> dict:
-    return dict(contract=CONTRACT, trade_date=str(day), provider="Massive",
-                object_key=object_key(day), adjusted=False,
-                origin="retained-pilot" if day in PILOTS else "reviewed-local-file",
-                provider_received_at_utc=None, **stats)
+@dataclass(frozen=True)
+class Transfer:
+    requested: datetime
+    received: datetime
+
+    def __post_init__(self):
+        if (self.requested.utcoffset() != timedelta(0)
+                or self.received.utcoffset() != timedelta(0)
+                or self.received < self.requested):
+            raise ValueError("Expected ordered UTC transfer timestamps")
+
+
+def _receipt(day: date, stats: dict, transfer: Transfer | None = None) -> dict:
+    receipt = dict(contract=CONTRACT, trade_date=str(day), provider="Massive",
+                   object_key=object_key(day), adjusted=False,
+                   origin="retained-pilot" if day in PILOTS else "reviewed-local-file",
+                   provider_received_at_utc=None, **stats)
+    if transfer is not None:
+        if day in PILOTS:
+            raise ValueError("The retained pilots must keep their original provenance")
+        receipt.update(origin="massive-s3", host="files.massive.com", bucket="flatfiles",
+                       http_status=200, requested_at_utc=transfer.requested.isoformat(),
+                       provider_received_at_utc=transfer.received.isoformat())
+    return receipt
 
 
 def _verify(folder: Path, day: date) -> dict:
@@ -139,24 +160,43 @@ def _verify(folder: Path, day: date) -> dict:
     if not isinstance(saved, dict) or not isinstance(saved.get("imported_at_utc"), str):
         raise ValueError(f"{day} malformed receipt")
     stamp = datetime.fromisoformat(saved.pop("imported_at_utc"))
+    transfer = None
+    if saved.get("origin") == "massive-s3":
+        fields = ("requested_at_utc", "provider_received_at_utc")
+        if not all(isinstance(saved.get(k), str) for k in fields):
+            raise ValueError(f"{day} missing S3 transfer times")
+        transfer = Transfer(*(datetime.fromisoformat(saved[k]) for k in fields))
     stats = inspect_file(folder / f"{day}.csv.gz", day, PILOTS.get(day, saved.get("sha256")))
-    if stamp.utcoffset() != timedelta(0) or saved != _receipt(day, stats):
+    if stamp.utcoffset() != timedelta(0) or saved != _receipt(day, stats, transfer):
         raise ValueError(f"{day} receipt differs from verified file or source identity")
     return stats
 
 
 def _publish(source: Path, dest: Path, day: date, stats: dict) -> None:
+    with source.open("rb") as stream:
+        _store(stream, dest, day, stats["bytes"], stats["sha256"], local_stats=stats)
+
+
+def _store(stream: BinaryIO, dest: Path, day: date, size: int, digest: str, *,
+           local_stats: dict | None = None, transfer: Transfer | None = None) -> dict:
     """Stage beside the final directory. Never modify an existing bundle."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(dir=dest.parent, prefix=f".{day}-"))
     try:
-        target = stage / source.name
-        with source.open("rb") as src, target.open("xb") as out:
-            shutil.copyfileobj(src, out)
+        target = stage / f"{day}.csv.gz"
+        with target.open("xb") as out:
+            shutil.copyfileobj(stream, out)
             out.flush()
             os.fsync(out.fileno())
-        _check_digest(target, stats["sha256"])
-        receipt = _receipt(day, stats)
+        if target.stat().st_size != size:
+            raise ValueError(f"{day} compressed size mismatch")
+        if local_stats is None:
+            stats = inspect_file(target, day, digest)
+        else:
+            # Local originals have already passed the full structural scan.
+            _check_digest(target, digest)
+            stats = local_stats
+        receipt = _receipt(day, stats, transfer)
         receipt["imported_at_utc"] = datetime.now(UTC).isoformat()
         with (stage / "receipt.json").open("x", encoding="utf-8") as f:
             json.dump(receipt, f, indent=2, sort_keys=True)
@@ -167,9 +207,42 @@ def _publish(source: Path, dest: Path, day: date, stats: dict) -> None:
         if dest.exists():
             raise FileExistsError(f"Archive already present at {dest}")
         stage.rename(dest)
+        return stats
     finally:
         if stage.exists():
             shutil.rmtree(stage)
+
+
+def verified_dates(archive: Path, days: Iterable[date]) -> dict[date, dict]:
+    """Validate the selected paths and all existing bundles before any import."""
+    _plain(archive)
+    if archive.exists() and not archive.is_dir():
+        raise ValueError("Archive root must be a directory")
+    verified = {}
+    checked = set()
+    for day in days:
+        folder = _bundle(archive, day)
+        current = archive
+        for part in folder.relative_to(archive).parts:
+            current = current / part
+            if current not in checked:
+                _plain(current)
+                if current.exists() and not current.is_dir():
+                    raise ValueError(f"Expected an archive directory at {current}")
+                checked.add(current)
+        if folder.exists():
+            verified[day] = _verify(folder, day)
+    return verified
+
+
+def import_s3(archive: Path, day: date, stream: BinaryIO, size: int, digest: str,
+              transfer: Transfer) -> dict:
+    """Validate the transfer against the staged file before publishing it."""
+    if day in PILOTS or day in verified_dates(archive, [day]):
+        raise ValueError(f"{day} already archived or reserved for a retained pilot")
+    if not isinstance(transfer, Transfer) or not isinstance(digest, str) or size <= 0:
+        raise ValueError("Missing transfer evidence")
+    return _store(stream, _bundle(archive, day), day, size, digest, transfer=transfer)
 
 
 def run(archive: Path, start: date, through: date, at: datetime, *,
@@ -178,9 +251,6 @@ def run(archive: Path, start: date, through: date, at: datetime, *,
     """Plan by default. Verify both local pilots before publishing either one."""
     sessions = schedule(start, through, at)
     days = {s.day for s in sessions}
-    _plain(archive)
-    if archive.exists() and not archive.is_dir():
-        raise ValueError("Archive root must be a directory")
     if import_pilots and pilot_root is None:
         raise ValueError("Import requires a pilot root")
     if import_sha256 is not None and local_file is None:
@@ -194,21 +264,7 @@ def run(archive: Path, start: date, through: date, at: datetime, *,
         if a.is_relative_to(p) or p.is_relative_to(a):
             raise ValueError("Choose separate pilot and archive trees")
 
-    verified = {}
-    checked = set()
-    for s in sessions:
-        folder = _bundle(archive, s.day)
-        current = archive
-        for part in folder.relative_to(archive).parts:
-            current = current / part
-            if current not in checked:
-                _plain(current)
-                if current.exists() and not current.is_dir():
-                    raise ValueError(f"Expected an archive directory at {current}")
-                checked.add(current)
-        if folder.exists():
-            verified[s.day] = _verify(folder, s.day)
-
+    verified = verified_dates(archive, (s.day for s in sessions))
     inputs = {}
     if pilot_root is not None:
         for day, expected in PILOTS.items():

@@ -15,7 +15,8 @@ python -B -m unittest discover -s tests -p "test_minute*.py"
 python -B probes\probe_minute_s3.py
 ```
 
-Expect 33 tests and PLAN_ONLY. The probe reads the local archive and verifies
+The original 33 tests at `d018322` passed. The current suite also includes
+the [three-date trial](Massive_Minute_Batch_2026-12-16.md). Expect PLAN_ONLY. The probe reads the local archive and verifies
 the receipt, compressed digest, structure, and trade date. It should report
 29,152,299 bytes and the following SHA-256.
 
