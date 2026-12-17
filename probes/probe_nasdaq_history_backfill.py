@@ -27,6 +27,7 @@ HOST = "www.nasdaqtrader.com"
 WAIT = 61.0  # completion-to-start, including first request after restart
 MAX_BYTES = 8 * 1024 * 1024
 CONTRACT = "nasdaq-history-backfill-pilot-v1"
+DAILY_START = date(2025, 12, 12)
 
 
 def digest(raw):
@@ -152,7 +153,7 @@ def retained_duplicate_failure(root, day, attempt):
     return receipt, raw, digest(receipt_bytes)
 
 
-def completed(root, day):
+def completed(root, day, *, reparse=False):
     """Skip a date only when its committed capture and hashes verify."""
     folder = root / str(day)
     marker = folder / "complete.json"
@@ -192,6 +193,13 @@ def completed(root, day):
             raise ValueError(f"Recovered source evidence failed verification: {day}")
     elif "source_attempt" in receipt:
         raise ValueError("Unexpected recovery provenance")
+    if reparse:
+        received = datetime.fromisoformat(receipt["received_at_utc"])
+        if received.utcoffset() != timedelta(0):
+            raise ValueError(f"Expected a UTC receipt timestamp for {day}")
+        original_rows, _ = parse(day, raw, received)
+        if original_rows != rows:
+            raise ValueError(f"Stored rows differ from the original XML for {day}")
     return {**p, **stats}
 
 
@@ -327,16 +335,103 @@ def run(root, dates, budget, *, fetcher=fetch, parser=parse, pause=time.sleep):
                     completeness_verified=False)
 
 
+def catchup_start(today):
+    """Local policy for automatic retrieval only. Keep all older captures."""
+    try:
+        return today.replace(year=today.year - 1)
+    except ValueError:  # February 29 follows a non-leap year.
+        return date(today.year - 1, 2, 28)
+
+
+def daily_inventory(root, today):
+    """Recheck the retained archive, including weekends and dates beyond the RSS lookback."""
+    if not root.is_dir() or root.is_symlink() or root.is_junction():
+        raise ValueError("Choose the original Nasdaq history archive directory")
+    done, pending = [], []
+    for offset in range((today - DAILY_START).days):
+        day = DAILY_START + timedelta(days=offset)
+        folder = root / str(day)
+        marker = folder / "complete.json"
+        if (folder.is_symlink() or folder.is_junction() or marker.is_symlink()
+                or (folder.exists() and not folder.is_dir())):
+            raise ValueError(f"Unexpected archive path for {day}")
+        try:
+            saved = completed(root, day, reparse=True)
+        except Exception as exc:
+            raise ValueError(f"Check retained evidence for {day}: {exc}") from exc
+        if saved is None:
+            pending.append(day)
+        else:
+            done.append(saved)
+    if not done:
+        raise ValueError("No verified dates in this archive. Check --archive-root.")
+    return done, pending
+
+
+def daily(root, limit, *, download=False):
+    # Freeze the end date once. The 367-date limit still applies to fixed ranges.
+    today = now().astimezone(ET).date()
+    oldest = catchup_start(today)
+    done, pending = daily_inventory(root, today)
+    selected = [day for day in pending if day >= oldest][:limit]
+    requests = []
+
+    def get(day):
+        # The first request also waits 61 seconds. A boundary can pass while waiting.
+        current = now().astimezone(ET).date()
+        if not catchup_start(current) <= day < current:
+            raise ValueError(f"{day} outside current catch-up window. Run the preview again.")
+        requests.append(day)
+        return fetch(day)
+
+    status = "PLAN_ONLY"
+    if download:
+        if selected:
+            # run() takes the existing writer lock and rechecks the selected dates.
+            run(root, selected, limit, fetcher=get, pause=time.sleep)
+            done, pending = daily_inventory(root, today)
+        status = "PARTIAL" if pending else ("COMPLETE_QUERIES" if requests else "NO_WORK")
+    eligible = [str(day) for day in pending if day >= oldest]
+    held = [str(day) for day in pending if day < oldest]
+    return dict(status=status, root=str(root), start=str(DAILY_START),
+                through=str(today - timedelta(days=1)), requested_dates=len(done)+len(pending),
+                verified_completed_queries=len(done), xml_reparsed=len(done),
+                nonempty_responses=sum(d["records"] > 0 for d in done),
+                empty_responses=sum(d["records"] == 0 for d in done),
+                source_rows=sum(d["records"] for d in done),
+                distinct_episode_keys=sum(d["distinct_episodes"] for d in done),
+                duplicate_episode_rows=sum(d["duplicate_episode_rows"] for d in done),
+                duplicate_episode_groups=sum(d["duplicate_episode_groups"] for d in done),
+                pending_dates=len(pending), eligible_dates=len(eligible),
+                older_gaps_for_review=held, next_dates=eligible[:5],
+                selected_dates=[str(d) for d in selected], network_requests=len(requests),
+                completeness_verified=False)
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--start", required=True, type=date.fromisoformat)
-    ap.add_argument("--end", required=True, type=date.fromisoformat)
-    ap.add_argument("--max-requests", type=int)
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    ap.add_argument("--daily", action="store_true",
+                    help="Verify retained history through yesterday ET and plan missing calendar dates")
+    ap.add_argument("--archive-root", type=Path,
+                    help="Existing nasdaq-history-backfill folder, required with --daily only")
+    ap.add_argument("--start", type=date.fromisoformat)
+    ap.add_argument("--end", type=date.fromisoformat)
+    ap.add_argument("--max-requests", type=int, help="1 to 367 requests. Defaults to one with --daily.")
     ap.add_argument("--fetch", action="store_true")
     ap.add_argument("--recover-attempt", help="Offline recovery of a retained duplicate-identity failure; start=end")
     ap.add_argument("--confirm-exclusive", action="store_true",
                     help="Operator confirms no other Nasdaq RSS clients are querying")
     args = ap.parse_args(argv)
+    if args.daily:
+        if args.archive_root is None or any(x is not None for x in
+                                            (args.start, args.end, args.recover_attempt)):
+            ap.error("--daily requires --archive-root and excludes fixed dates and recovery")
+        if args.max_requests is None:
+            args.max_requests = 1
+        if not 1 <= args.max_requests <= 367:
+            ap.error("--max-requests must be between 1 and 367")
+    elif args.archive_root is not None or args.start is None or args.end is None:
+        ap.error("Use --start and --end together, or --daily with --archive-root")
     if args.recover_attempt is not None and (args.fetch or args.max_requests is not None
             or args.confirm_exclusive or args.start != args.end):
         ap.error("--recover-attempt requires a single date and no acquisition flags")
@@ -345,6 +440,10 @@ def main(argv=None):
         ap.error("--fetch requires --confirm-exclusive and --max-requests 1..367")
     root = ROOT/"output/nasdaq-history-backfill"
     try:
+        if args.daily:
+            result = daily(args.archive_root, args.max_requests, download=args.fetch)
+            print(json.dumps(result, indent=2))
+            return 1 if result["older_gaps_for_review"] else 0
         dates = date_range(args.start,args.end)
         if args.recover_attempt is not None:
             print(json.dumps(recover(root,dates[0],args.recover_attempt),indent=2))
