@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from decimal import Decimal
+from functools import lru_cache
 import gzip
 import io
 from pathlib import Path
@@ -31,28 +32,38 @@ class Source:
 
 
 def sources(root: Path, days: list[date]) -> list[Source]:
-    """Authenticate receipt identity and check compressed SHA-256 before benchmarking."""
-    import exchange_calendars as xcals
-
+    """Bound the disposable benchmark separately from incremental index builds."""
     if not 2 <= len(days) <= 10 or days != sorted(set(days)):
         raise ValueError("Choose 2 to 10 different dates in ascending order")
-    if days[-1] >= datetime.now(archive.ET).date():
+    return [verified_source(root, day) for day in days]
+
+
+@lru_cache(maxsize=16)
+def _calendar(year: int):
+    import exchange_calendars as xcals
+
+    return xcals.get_calendar("XNYS", start=f"{year-1}-12-15", end=f"{year+1}-01-15")
+
+
+def session_bounds(day: date) -> tuple[int, int]:
+    """XNYS regular session, UTC nanoseconds, exclusive close."""
+    cal = _calendar(day.year)
+    if not cal.is_session(str(day)):
+        raise ValueError(f"{day} is not an XNYS session")
+    return (int(cal.session_open(str(day)).timestamp()) * 10**9,
+            int(cal.session_close(str(day)).timestamp()) * 10**9)
+
+
+def verified_source(root: Path, day: date) -> Source:
+    """Authenticate receipt identity and check compressed SHA-256 for one date."""
+    if day >= datetime.now(archive.ET).date():
         raise ValueError("Use completed dates before today ET")
-    pad = timedelta(days=10)
-    cal = xcals.get_calendar("XNYS", start=str(days[0] - pad), end=str(days[-1] + pad))
-    result = []
-    for day in days:
-        if not cal.is_session(str(day)):
-            raise ValueError(f"{day} is not an XNYS session")
-        stats = archive.verified_dates(root, [day], full=False).get(day)
-        if stats is None:
-            raise ValueError(f"{day} is missing from the archive")
-        path = archive._bundle(root, day) / f"{day}.csv.gz"
-        result.append(Source(day, path,
-                             int(cal.session_open(str(day)).timestamp()) * 10**9,
-                             int(cal.session_close(str(day)).timestamp()) * 10**9,
-                             stats["bytes"], stats["sha256"], stats["rows"]))
-    return result
+    start, end = session_bounds(day)
+    stats = archive.verified_dates(root, [day], full=False).get(day)
+    if stats is None:
+        raise ValueError(f"{day} is missing from the archive")
+    path = archive._bundle(root, day) / f"{day}.csv.gz"
+    return Source(day, path, start, end, stats["bytes"], stats["sha256"], stats["rows"])
 
 
 class Bar(NamedTuple):
