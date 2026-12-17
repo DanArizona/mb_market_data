@@ -1,6 +1,73 @@
 # Resume the Massive market-wide minute archive
 
-## Starting point on MasterBot
+## Daily updates after the initial backfill
+
+On December 16, 2026, MasterBot finished the initial archive at `3a4966c`.
+The morning structural audit verified 500 dates. The evening download
+added December 15 with 29,433,114 compressed bytes, 1,961,455 rows,
+12,259 tickers and 26,621 previous-evening rows. A separate full scan of
+that date passed. At 19:06 ET a receipt and SHA-256 check covered all
+501 XNYS sessions from December 16, 2024 through December 15, 2026,
+including five early closes. The originals totaled 12,268,312,262 bytes.
+There were zero missing or pending dates in that range.
+
+For routine maintenance, run the following preview in Windows CMD with
+`closeout-qa` active. The archive defaults to `%USERPROFILE%\mb_history`.
+Use the same `--archive-root` in each command if the archive is elsewhere.
+
+```bat
+cd /d "%USERPROFILE%\mb_minute_qa_20261216"
+python -B probes\probe_minute_backfill.py --daily
+```
+
+The preview is offline. It checks every XNYS session from December 16, 2024
+through yesterday in New York. It excludes today even after the market
+closes. Existing dates stay in place indefinitely. Each missing session
+becomes eligible at the estimated publication time of 11:00 ET on the next
+calendar day. Actual provider availability may differ.
+
+| Run time in New York | Expected inventory if nothing else changes | Selected |
+|---|---|---|
+| December 16, evening | 501/501 | None |
+| December 17, before 11:00 | 501/502 with December 16 pending | None |
+| December 17, from 11:00 | 501/502 with one due | December 16 |
+| December 17, after successful import | 502/502 | None |
+
+After polling finishes, use this same command each day. It starts no
+scheduled job. With no due dates, even `--fetch` exits without accessing
+the encrypted configuration, contacting Massive or writing files.
+
+```bat
+python -B probes\probe_minute_backfill.py --daily --fetch --ecfg "%USERPROFILE%\MBV\secure_schwabdev.ecfg"
+```
+
+The default daily limit is **one** new file, oldest due date first.
+The program finds missing dates anywhere in the range. If more are due,
+repeat the command or add the same `--max-files 5` to preview and fetch
+for up to five at once. Check the remaining due and pending totals after
+each run. A successful batch can leave a backlog. Use one writer at a time.
+To lock a run to specific dates, use the fixed range commands below.
+
+### What each check covers
+
+- `--daily` checks every existing receipt, file path and compressed size.
+  It hashes the files present among the last five scheduled sessions plus
+  both retained pilots, counting overlaps once. Older files with same-size
+  changes can pass the daily inventory. Missing pilots, incomplete date
+  folders and failed checks stop planning before any password prompt.
+- Every new download gets the same full validation and read-back as a
+  fixed range import. If a request fails, inspect a new offline preview
+  before retrying. Completed dates remain in place.
+- For a SHA-256 sweep of **all** originals through a fixed date, run the
+  first command below without `--fetch`. The second also parses all CSV
+  rows and recomputes counts. Both are offline. Adjust the date as needed.
+
+```bat
+python -B probes\probe_minute_backfill.py --through 2026-12-15 --max-files 1
+python -B probes\probe_minute_archive.py --through 2026-12-15
+```
+
+## Initial backfill record on MasterBot
 
 At `c2a7cda`, 45 offline tests passed. The [three-date trial](Massive_Minute_Batch_2026-12-16.md)
 added the following original compressed files with three authenticated GETs
@@ -18,7 +85,7 @@ sessions past their estimated publication times and one pending.
 The last date becomes eligible at 11 ET on December 16. Only a successful
 download and validation can confirm availability.
 
-## Finish December 2024 first
+### Finish December 2024 first
 
 Use Windows CMD with closeout-qa. The default archive is
 `%USERPROFILE%\mb_history`. Keep the same `--archive-root` on all commands
@@ -56,7 +123,7 @@ Expect `Selected 0` and 11 verified with zero additional imports. The
 combined two-year inventory should now have 15 dates, including the four
 previously archived dates outside December 2024.
 
-## Longer runs
+### Longer runs with a fixed end date
 
 `--through` is inclusive and must be earlier than today in New York.
 `--start` defaults to December 16, 2024. No existing files age out. The
@@ -93,7 +160,7 @@ The goal for that fixed window is 501 verified dates, zero due and zero
 pending. Future dates can be added by advancing the end of the range.
 The command does not start a background job or modify the daily controller.
 
-## Validation and recovery
+## Fixed range validation and recovery
 
 - Planning reads all existing compressed files in range, including dates
   beyond the download limit. It checks receipt identity, SHA-256 and size.

@@ -41,8 +41,32 @@ class InventoryTests(unittest.TestCase):
     def test_resume_hashes_bytes_even_if_size_unchanged(self):
         data = self.path.read_bytes()
         self.path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        # An older daily inventory entry intentionally makes no digest claim.
+        self.assertEqual(archive.inventory_size(self.root, DAY), len(data))
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             archive.verified_dates(self.root, [DAY], full=False)
+
+    def test_inventory_distinguishes_absent_and_incomplete_bundles(self):
+        self.assertIsNone(archive.inventory_size(self.root, date(2024, 12, 17)))
+        with patch.object(archive, "_check_digest", side_effect=AssertionError("hashed")):
+            self.assertEqual(archive.inventory_size(self.root, DAY), self.stats["bytes"])
+        self.path.unlink()
+        with self.assertRaises(ValueError):
+            archive.inventory_size(self.root, DAY)
+        self.path.mkdir()
+        with self.assertRaises(ValueError):
+            archive.inventory_size(self.root, DAY)
+        self.receipt.unlink()
+        with self.assertRaises(ValueError):
+            archive.inventory_size(self.root, DAY)
+
+    def test_inventory_checks_digest_format_and_receipt_identity(self):
+        for field, value in (("sha256", "0" * 63), ("sha256", "Z" * 64), ("sha256", 0),
+                             ("bytes", 1), ("trade_date", "2024-12-17"), ("rows", -1),
+                             ("bucket", "wrong"), ("origin", "retained-pilot")):
+            self.receipt.write_text(json.dumps({**self.saved, field: value}), encoding="utf-8")
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                archive.inventory_size(self.root, DAY)
 
     def test_resume_checks_receipt_metadata(self):
         for key, bad in (("rows", 0), ("rows", 1.0), ("tickers", True), ("tickers", 2),

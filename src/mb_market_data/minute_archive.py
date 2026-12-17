@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 from typing import BinaryIO
@@ -40,6 +41,11 @@ class Session:
     early_close: bool
 
 
+def estimated_publication(day: date) -> datetime:
+    """Local planning threshold only. A particular file can arrive later."""
+    return datetime.combine(day + timedelta(days=1), time(11), ET)
+
+
 def schedule(start: date, through: date, at: datetime) -> list[Session]:
     """The following day's 11 ET is a planning estimate, never proof of delivery."""
     import exchange_calendars as xcals
@@ -56,8 +62,7 @@ def schedule(start: date, through: date, at: datetime) -> list[Session]:
     for label in cal.sessions:
         day = label.date()
         if start <= day <= through:
-            expected = datetime.combine(day + timedelta(days=1), time(11), ET)
-            result.append(Session(day, now >= expected, day in early))
+            result.append(Session(day, now >= estimated_publication(day), day in early))
     if not result:
         raise ValueError("No XNYS sessions in this range")
     return result
@@ -150,7 +155,8 @@ def _receipt(day: date, stats: dict, transfer: Transfer | None = None) -> dict:
     return receipt
 
 
-def _verify(folder: Path, day: date, *, full: bool = True) -> dict:
+def _receipt_stats(folder: Path, day: date) -> dict:
+    """Check provenance, recorded counts and file size without reading the CSV."""
     _plain(folder)
     receipt = folder / "receipt.json"
     _plain(receipt)
@@ -173,17 +179,30 @@ def _verify(folder: Path, day: date, *, full: bool = True) -> dict:
             raise ValueError(f"{day} missing S3 transfer times")
         transfer = Transfer(*(datetime.fromisoformat(saved[k]) for k in fields))
     path = folder / f"{day}.csv.gz"
-    expected = PILOTS.get(day, saved.get("sha256"))
-    if full:
-        stats = inspect_file(path, day, expected)
-    else:
-        stats = dict(sha256=_check_digest(path, expected), bytes=path.stat().st_size,
-                     rows=saved["rows"], tickers=saved["tickers"],
-                     overnight_rows=saved["overnight_rows"])
+    _plain(path)
+    if not path.is_file():
+        raise ValueError(f"{day} missing minute file")
+    digest = saved.get("sha256")
+    if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or digest != PILOTS.get(day, digest)):
+        raise ValueError(f"{day} invalid receipt SHA-256")
+    stats = dict(sha256=digest, bytes=path.stat().st_size, rows=saved["rows"],
+                 tickers=saved["tickers"], overnight_rows=saved["overnight_rows"])
     if (stamp.utcoffset() != timedelta(0) or saved.get("adjusted") is not False
             or saved != _receipt(day, stats, transfer)):
-        raise ValueError(f"{day} receipt differs from verified file or source identity")
+        raise ValueError(f"{day} receipt differs from file size or source identity")
     return stats
+
+
+def _verify(folder: Path, day: date, *, full: bool = True) -> dict:
+    recorded = _receipt_stats(folder, day)
+    path = folder / f"{day}.csv.gz"
+    if full:
+        if inspect_file(path, day, recorded["sha256"]) != recorded:
+            raise ValueError(f"{day} receipt differs from verified file")
+    else:
+        _check_digest(path, recorded["sha256"])
+    return recorded
 
 
 def _publish(source: Path, dest: Path, day: date, stats: dict) -> None:
@@ -227,17 +246,10 @@ def _store(stream: BinaryIO, dest: Path, day: date, size: int, digest: str, *,
             shutil.rmtree(stage)
 
 
-def verified_dates(archive: Path, days: Iterable[date], *, full: bool = True) -> dict[date, dict]:
-    """Verify the selected bundles. By default scan every compressed CSV.
-
-    For resuming, full=False still hashes the original compressed bytes and
-    checks receipt identity and size. It trusts plausible recorded row and
-    ticker counts instead of independently recomputing them.
-    """
+def _existing_bundles(archive: Path, days: Iterable[date]) -> Iterable[tuple[date, Path]]:
     _plain(archive)
     if archive.exists() and not archive.is_dir():
         raise ValueError("Archive root must be a directory")
-    verified = {}
     checked = set()
     for day in days:
         folder = _bundle(archive, day)
@@ -250,8 +262,28 @@ def verified_dates(archive: Path, days: Iterable[date], *, full: bool = True) ->
                     raise ValueError(f"Expected an archive directory at {current}")
                 checked.add(current)
         if folder.exists():
-            verified[day] = _verify(folder, day, full=full)
-    return verified
+            yield day, folder
+
+
+def inventory_size(archive: Path, day: date) -> int | None:
+    """Return the size after receipt and path checks, or None for an absent date.
+
+    Only for daily planning. This cannot detect same-size changes to the bytes.
+    """
+    for _, folder in _existing_bundles(archive, [day]):
+        return _receipt_stats(folder, day)["bytes"]
+    return None
+
+
+def verified_dates(archive: Path, days: Iterable[date], *, full: bool = True) -> dict[date, dict]:
+    """Verify the selected bundles. By default scan every compressed CSV.
+
+    For resuming, full=False still hashes the original compressed bytes and
+    checks receipt identity and size. It trusts plausible recorded row and
+    ticker counts instead of independently recomputing them.
+    """
+    return {day: _verify(folder, day, full=full)
+            for day, folder in _existing_bundles(archive, days)}
 
 
 def import_s3(archive: Path, day: date, stream: BinaryIO, size: int, digest: str,

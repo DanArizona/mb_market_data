@@ -1,13 +1,13 @@
-"""Plan or fetch the oldest unarchived Massive minute files in a bounded XNYS range.
+"""Plan or fetch missing Massive minute files, oldest first. Offline by default.
 
-Offline by default. Use --fetch to add up to --max-files due sessions.
-A repeat skips archived dates after checking receipts and compressed SHA-256.
+Use --daily for routine updates, or --through with --max-files for a fixed
+range with SHA-256 checks on every archived file. Add --fetch to download.
 """
 from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from io import BytesIO
 from pathlib import Path
 import shutil
@@ -16,6 +16,8 @@ from time import monotonic
 
 import probe_minute_s3 as s3
 from mb_market_data import minute_archive as archive
+
+DAILY_HASH_SESSIONS = 5
 
 
 def now() -> datetime:
@@ -45,21 +47,29 @@ class Plan:
                 f" | Due to download {self.due - added} | Pending {len(self.pending)}")
 
 
-def plan(root: Path, start: date, through: date, limit: int, at: datetime) -> Plan:
+def plan(root: Path, start: date, through: date, limit: int, at: datetime, *,
+         daily: bool = False) -> Plan:
     # Freeze eligibility once. A long run does not expand at the 11 ET cutoff.
     sessions = archive.schedule(start, through, at)
     due, pending = [], []
-    archived = stored = 0
+    archived = stored = hashed = 0
+    recent = {s.day for s in sessions[-DAILY_HASH_SESSIONS:]}
     for session in sessions:
         day = session.day
         try:
-            stats = archive.verified_dates(root, [day], full=False).get(day)
+            if daily and day not in recent and day not in archive.PILOTS:
+                size = archive.inventory_size(root, day)
+            else:
+                stats = archive.verified_dates(root, [day], full=False).get(day)
+                size = stats["bytes"] if stats is not None else None
+                if size is not None:
+                    hashed += 1
         except Exception:
             raise s3.Review(f"{day} failed the local receipt or compressed file check.") from None
-        if stats is not None:
+        if size is not None:
             archived += 1
-            stored += stats["bytes"]
-            if archived % 50 == 0:
+            stored += size
+            if not daily and archived % 50 == 0:
                 print(f"Checked {archived} archived files through {day}...", flush=True)
         elif day in archive.PILOTS:
             raise s3.Review(f"Missing retained pilot {day}. Check the root and original import.")
@@ -70,13 +80,23 @@ def plan(root: Path, start: date, through: date, limit: int, at: datetime) -> Pl
     selected = tuple(due[:limit])
     result = Plan(len(sessions), archived, len(due), tuple(pending), selected)
     print(f"XNYS {sessions[0].day} through {sessions[-1].day} | {result.totals()}")
-    print(f"Existing originals | Receipt and SHA-256 checks | {stored:,} bytes")
-    if pending:
+    if daily:
+        print(f"Existing originals | Receipt and size {archived} | SHA-256 {hashed}"
+              f" (last {DAILY_HASH_SESSIONS} XNYS sessions and retained pilots) | {stored:,} bytes")
+    else:
+        print(f"Existing originals | Receipt and SHA-256 checks | {stored:,} bytes")
+    if daily:
+        for day in pending:
+            when = archive.estimated_publication(day)
+            print(f"Pending {day} | Estimated publication {when:%Y-%m-%d %H:%M} ET")
+    elif pending:
         print("Awaiting estimated publication  " + ", ".join(map(str, pending)))
     if selected:
         print(f"Selected {len(selected)} | {selected[0]} through {selected[-1]} | Oldest first")
         if len(selected) <= 12:
             print("Dates  " + ", ".join(map(str, selected)))
+        if len(due) > limit:
+            print(f"Beyond this run's limit  {len(due) - limit} due, starting {due[limit]}")
     else:
         print("Selected 0")
     return result
@@ -155,25 +175,38 @@ def fetch(args, work: Plan, deadline: datetime | None) -> int:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--archive-root", type=Path, default=Path.home() / "mb_history")
-    parser.add_argument("--start", type=date.fromisoformat, default=archive.START)
-    parser.add_argument("--through", type=date.fromisoformat, required=True)
-    parser.add_argument("--max-files", type=int, required=True, help="1 to 500 new files per run")
+    bounds = parser.add_mutually_exclusive_group(required=True)
+    bounds.add_argument("--daily", action="store_true",
+                        help="Inventory through yesterday ET. Hash recent sessions and pilots.")
+    bounds.add_argument("--through", type=date.fromisoformat, help="Inclusive fixed end date")
+    parser.add_argument("--start", type=date.fromisoformat, help="Start date for --through only")
+    parser.add_argument("--max-files", type=int,
+                        help="1 to 500 new files per run. Defaults to 1 with --daily.")
     parser.add_argument("--stop-at-et", type=clock, metavar="HH:MM",
                         help="Stop starting requests at this Eastern time today")
     parser.add_argument("--ecfg", type=Path, help="Encrypted configuration for the S3 key pair")
     parser.add_argument("--fetch", action="store_true", help="Download the selected sessions")
     args = parser.parse_args(argv)
+    if args.daily and args.start is not None:
+        parser.error("--daily always includes the full archive. Omit --start.")
+    if args.max_files is None:
+        if not args.daily:
+            parser.error("--through requires --max-files")
+        args.max_files = 1
     if not 1 <= args.max_files <= 500:
         parser.error("--max-files must be between 1 and 500")
     try:
         at = now().astimezone(archive.ET)
-        print(f"Massive minute backfill | {at:%Y-%m-%d %H:%M} ET | {args.archive_root}", flush=True)
+        label = "daily update" if args.daily else "backfill"
+        print(f"Massive minute {label} | {at:%Y-%m-%d %H:%M} ET | {args.archive_root}", flush=True)
+        through = at.date() - timedelta(days=1) if args.daily else args.through
         deadline = None
         if args.stop_at_et is not None:
             local = datetime.combine(at.date(), args.stop_at_et, archive.ET)
             deadline = local.astimezone(UTC)
             print(f"Stop starting requests at {local:%Y-%m-%d %H:%M} ET")
-        work = plan(args.archive_root, args.start, args.through, args.max_files, at)
+        work = plan(args.archive_root, args.start or archive.START, through, args.max_files, at,
+                    daily=args.daily)
         if not args.fetch or not work.selected:
             mode = "PLAN_ONLY" if not args.fetch else "NO_WORK"
             print(f"{mode} | No credential access, provider requests or file writes.")
